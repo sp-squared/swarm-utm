@@ -1,0 +1,26 @@
+# Detection benchmark (detectbench/). Kept separate from requirements.txt so the sim's eval image
+# stays lean. Install on the Jetson via docker/detect-jetson.Dockerfile or the venv path in
+# docs/detect_bench.md.
+numpy>=2.0
+opencv-python>=4.10
+supervision>=0.25     # ByteTrack (same tracker for every model) + Detections
+psutil>=6.0           # process RSS in the monitor
+matplotlib>=3.9       # sustained-run figure
+pyyaml>=6.0
+tqdm>=4.66
+huggingface_hub>=0.26 # dataset download (no account needed)
+
+# Torch is platform-specific and NOT pinned here:
+#   Jetson: install the JetPack wheel first (the Dockerfile does; see docs/detect_bench.md)
+#   x86:    pip install torch torchvision --index-url https://download.pytorch.org/whl/cu126
+torch>=2.6
+torchvision>=0.21
+
+ultralytics>=8.3.200  # YOLO26 + TensorRT export (quantize= API; older releases use half=/int8=)
+rfdetr>=1.9           # RFDETRNano + export(format="tensorrt", quantization="int8")
+onnx>=1.17            # intermediate graph for TensorRT builds
+onnxslim>=0.1.50
+polygraphy>=0.49      # rfdetr's TensorRT export path
+
+# tensorrt is deliberately absent: on Jetson it ships with JetPack (pip-installing it breaks the
+# L4T build); on x86 install it yourself before exporting (pip install tensorrt).

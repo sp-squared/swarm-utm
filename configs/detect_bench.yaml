@@ -1,0 +1,60 @@
+# Detection benchmark: YOLO26n / YOLO26s / RF-DETR Nano at FP32 and INT8 on a Jetson Orin Nano.
+# See docs/detect_bench.md for methodology. Run via scripts/detect_*.py.
+
+models:
+  yolo26n:
+    family: yolo
+    weights: yolo26n.pt        # auto-downloaded by ultralytics into weights/
+    imgsz: 640
+  yolo26s:
+    family: yolo
+    weights: yolo26s.pt
+    imgsz: 640
+  rfdetr_nano:
+    family: rfdetr
+    weights: null              # rfdetr downloads its own checkpoint
+    imgsz: null                # null = the model's native resolution, read from its config at export
+
+precisions: [fp32, int8]
+
+dataset:
+  name: drone-detection-hf     # Hugging Face pathikg/drone-detection-dataset (COCO, MIT)
+  root: data/detect/drone-detection-hf
+  fallback: dut-anti-uav       # manual drop-in, see docs/detect_bench.md
+  eval_split: val              # mAP and recall bins are computed on this split
+  eval_limit: 2000             # cap on eval images per config (0 = all)
+
+calibration:
+  images: 512                  # INT8 calibration subset, drawn once from the train split
+  seed: 0
+
+preprocess:
+  score_threshold: 0.25        # operating point for detections, recall bins and the tracker
+  nms_iou: 0.45                # YOLO raw-head decode only (end-to-end heads and DETR need no NMS)
+
+# Zero-shot evaluation: the models are COCO-pretrained and have no "drone" class. Predictions of
+# these COCO classes are counted as drone; everything else is dropped. All accuracy tables are
+# labeled zero-shot because of this.
+zero_shot_map:
+  airplane: drone
+  bird: drone
+  kite: drone
+
+recall_bins_px: [256, 1024, 4096, 16384]   # bbox area edges: <16^2, 16^2-32^2, 32^2-64^2, 64^2-128^2, >=128^2
+
+latency:
+  warmup: 100                  # frames discarded before measuring
+  frames: 3000                 # measured frames for the distribution
+  budgets_ms: [33.3, 66.7]     # deadline-miss counts are reported against these (30 / 15 FPS)
+
+sustained:
+  duration_s: 600              # 10 min continuous, paced at fps (deployment cadence)
+  fps: 30
+  window_s: 60                 # first/last window compared for throttling
+
+monitor:
+  hz: 1                        # tegrastats / psutil sampling rate
+  backend: auto                # auto | tegrastats | nvml | psutil
+
+output:
+  root: runs_detect

@@ -16,6 +16,7 @@ emergency, inspection), with machine-checked separation guarantees.
 | 9. Centralized vs decentralized | not started | both will be `SeparationPolicy` + scheduler variants on the same runs |
 | Gazebo + visualization (milestone 6) | done (Docker Desktop, Windows, CPU): 3 PX4 x500s flown in Gazebo (conformance 1.0, verified audit consistent), video, live link, GUI from a container | PX4 x500s in the OSM world in Gazebo Harmonic (`--plant px4gz`), Gazebo viewer with headless video and a live link (`scripts/gz_view.py`), Foxglove export; `docs/visualization.md` |
 | Digital twin (milestone 4.5) | done | `swarm_sim/twin/`: telemetry → state → verified conformance → replan / calibrate / predict, against Tier A, PX4 SITL or a replayed log; Theorem 3 (`docs/twin.md`) |
+| Detection benchmark | harness done; Jetson runs pending | `detectbench/`: YOLO26n/s + RF-DETR Nano at FP32/INT8 on a Jetson Orin Nano — p50/p95/p99 per stage and end to end, zero-shot mAP@50 + size-binned recall, INT8 cost, 10-min sustained (throttling), peak memory; `docs/detect_bench.md` |
 
 ## Quick start (Docker Desktop, from the repo root)
 
@@ -66,6 +67,15 @@ docker compose -f docker/compose.yaml run --rm proofs bash -c \
 
 `--hubs sequence` is milestone 5 (tactical landing slots only); `--hubs reserve` adds landing reservations at
 admission (milestone 5.5), `--reserve-fallback` admits without one instead of rejecting.
+
+Detection benchmark (Jetson Orin Nano, `docs/detect_bench.md`):
+
+```bash
+JETSON_HOST=jetson.local bash scripts/jetson_push.sh -- bash scripts/jetson_preflight.sh
+# on the Jetson:
+docker compose -f docker/compose.yaml --profile jetson build detect
+docker compose -f docker/compose.yaml --profile jetson run --rm detect bash scripts/detect_demo.sh
+```
 
 ## Results: hub sequencing (milestone 5, mini_town, seeds 1–3)
 
@@ -158,12 +168,17 @@ swarm_sim/twin/  telemetry (plants: Tier A, replay), px4 (PX4 SITL via MAVSDK), 
              state (estimation, conformance, calibration), core (the loop, prediction), log (MCAP), figures
 swarm_sim/viz/   scene (frames of a twin run, finished or live), foxglove (MCAP export), schemas (Foxglove's)
 swarm_sim/gz/    models, transport (bindings + CLI, clock), view (frames -> Gazebo), record (video), live, launch
+detectbench/     detection benchmark: backends (TensorRT/ONNX/PyTorch), decode, pipeline (resize ->
+             normalize -> infer -> decode -> ByteTrack), latency, sustained, accuracy, dataset,
+             monitor (tegrastats), report
 proofs/      Lean: UtmChecker.lean (executable Int checker) + UtmProofs/ (spec, theorems 1-3, refinement, registry: theorem 4)
 runtime/     C shim + header + Makefile → libutm_checker.{so,a}; ctypes binding utm_checker.py
 scripts/     osm_to_world, run_tier_a, audit_run, compare_policies, demo.sh;
              run_twin, audit_twin, fidelity_report, twin_view (Rerun), compare_twin, twin_demo.sh;
-             compare_hubs, hubs_demo.sh; gz_view (Gazebo), foxglove_export
-configs/     tier_a.yaml, twin.yaml, hubs_mini_town.yaml
+             compare_hubs, hubs_demo.sh; gz_view (Gazebo), foxglove_export;
+             detect_export, detect_latency, detect_sustained, detect_accuracy, detect_report,
+             detect_demo.sh, jetson_push.sh, jetson_preflight.sh
+configs/     tier_a.yaml, twin.yaml, hubs_mini_town.yaml, detect_bench.yaml
 docker/      eval, proofs, px4 (PX4 SITL + MAVSDK), sim (Gazebo Jetty), gz (24.04 + Gazebo Harmonic),
              px4gz (PX4 + Gazebo bridge) images + compose
 docs/        architecture, twin, visualization, proofs, osm, decisions, results_milestone4, results_milestone4_5,

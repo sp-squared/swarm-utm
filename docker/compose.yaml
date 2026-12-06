@@ -7,6 +7,8 @@
 #   docker compose -f docker/compose.yaml run --rm gz bash                  # Ubuntu 24.04 + Gazebo Harmonic (viewer)
 #   docker compose -f docker/compose.yaml run --rm px4gz                    # digital twin on PX4 SITL in Gazebo
 #   docker compose -f docker/compose.yaml --profile gui run --rm gz-gui ... # Gazebo GUI on X11 / WSLg (see the service)
+#   docker compose -f docker/compose.yaml --profile jetson run --rm detect bash scripts/detect_demo.sh
+#                                        # detection benchmark smoke test (on the Jetson)
 #
 # eval and sim are the images already verified on the MOT repo (same bases, same install script).
 name: civilian-swarm
@@ -110,6 +112,20 @@ services:
       resources:
         reservations:
           devices: [{driver: nvidia, count: all, capabilities: [gpu]}]
+
+  # Detection benchmark (YOLO26 / RF-DETR Nano, FP32 + INT8). Build and run ON the Jetson:
+  #   docker compose -f docker/compose.yaml --profile jetson build detect
+  #   docker compose -f docker/compose.yaml --profile jetson run --rm detect bash scripts/detect_demo.sh
+  detect:
+    <<: *src
+    build:
+      context: ..
+      dockerfile: docker/detect-jetson.Dockerfile
+    image: civilian-swarm/detect:latest
+    profiles: [jetson]
+    runtime: nvidia
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=all
 
 volumes:
   lake-cache:

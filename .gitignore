@@ -9,9 +9,12 @@ rosbags/
 *.pth
 *.onnx
 *.engine
+*.trt
+*.calib
 weights/
 runs/
 runs_twin/
+runs_detect/
 *.rrd
 detection_cache/
 outputs/
