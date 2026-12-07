@@ -22,8 +22,11 @@ COCO_CLASSES = [
 DRONE = 0  # class id in the benchmark's output space (after the zero-shot mapping)
 
 
-def artifact_path(out_root: Path, spec: ModelSpec, precision: str) -> Path:
-    """Where detect_export.py writes the TensorRT engine for one config."""
+def artifact_path(out_root: Path, spec: ModelSpec, precision: str,
+                  runtime: str = "trt") -> Path:
+    """Where detect_export.py writes the built artifact for one config."""
+    if runtime == "onnx":
+        return out_root / "engines" / f"{spec.name}_{precision}.onnx"
     suffix = ".engine" if spec.family == "yolo" else ".trt"
     return out_root / "engines" / f"{spec.name}_{precision}{suffix}"
 

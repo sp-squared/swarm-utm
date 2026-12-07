@@ -114,7 +114,7 @@ class TrtBackend(Backend):
 
 
 class OnnxBackend(Backend):
-    """ONNX Runtime fallback for when a TensorRT export path fails on the target."""
+    """ONNX Runtime: the fallback where TensorRT is unavailable (dev machines, CPU-only)."""
 
     def __init__(self, onnx_file: Path):
         import onnxruntime as ort
@@ -129,9 +129,16 @@ class OnnxBackend(Backend):
         outs = self.sess.run(None, {self.in_name: np.ascontiguousarray(blob, dtype=np.float32)})
         return {o.name: v for o, v in zip(self.sess.get_outputs(), outs)}
 
+    @staticmethod
+    def _shape(t) -> list:
+        return [d if isinstance(d, int) else -1 for d in t.shape]
+
     def describe(self) -> dict:
         return {"runtime": "onnxruntime", "artifact": str(self.artifact),
-                "providers": self.sess.get_providers()}
+                "artifact_mb": round(self.artifact.stat().st_size / 1e6, 1),
+                "providers": self.sess.get_providers(),
+                "input_shape": self._shape(self.sess.get_inputs()[0]),
+                "output_shapes": {o.name: self._shape(o) for o in self.sess.get_outputs()}}
 
 
 class TorchYoloBackend(Backend):
@@ -201,19 +208,29 @@ def _identity_meta(frame_bgr: np.ndarray):
     return PreMeta(orig_w=w, orig_h=h, in_w=w, in_h=h, scale_x=1.0, scale_y=1.0)
 
 
-def load_backend(cfg: BenchConfig, spec: ModelSpec, precision: str) -> Backend:
-    """fp32/int8 -> the exported TensorRT engine; 'torch' -> PyTorch reference row."""
+def load_backend(cfg: BenchConfig, spec: ModelSpec, precision: str,
+                 runtime: str = "auto") -> Backend:
+    """fp32/int8 -> the exported artifact; 'torch' -> PyTorch reference row.
+
+    runtime: "trt" (TensorRT engine), "onnx" (ONNX Runtime), or "auto" (trt if the engine
+    exists, else onnx).
+    """
     if precision == "torch":
         backend = (TorchYoloBackend if spec.family == "yolo" else TorchRfdetrBackend)(
             spec, cfg.score_threshold)
         backend.set_keep(set(cfg.zero_shot_map))
         return backend
-    artifact = artifact_path(cfg.out_root, spec, precision)
+    if runtime == "auto":
+        if artifact_path(cfg.out_root, spec, precision, "trt").exists():
+            runtime = "trt"
+        else:
+            runtime = "onnx"
+    artifact = artifact_path(cfg.out_root, spec, precision, runtime)
     if not artifact.exists():
         raise FileNotFoundError(
-            f"no engine at {artifact}; run scripts/detect_export.py --model {spec.name} "
-            f"--precision {precision} first")
-    return TrtBackend(artifact)
+            f"no {runtime} artifact at {artifact}; run scripts/detect_export.py "
+            f"--model {spec.name} --precision {precision} --runtime {runtime} first")
+    return TrtBackend(artifact) if runtime == "trt" else OnnxBackend(artifact)
 
 
 def native_imgsz(spec: ModelSpec) -> int:
@@ -231,23 +248,120 @@ def native_imgsz(spec: ModelSpec) -> int:
     return 640
 
 
-def export_model(cfg: BenchConfig, spec: ModelSpec, precision: str) -> Path:
-    """Build the TensorRT engine for one config. INT8 calibrates on the dataset's calib dir."""
+def export_model(cfg: BenchConfig, spec: ModelSpec, precision: str,
+                 runtime: str = "trt") -> Path:
+    """Build the artifact for one config. INT8 calibrates on the dataset's calib dir."""
     from .dataset import calibration_dir, calibration_yaml
-    out = artifact_path(cfg.out_root, spec, precision)
+    out = artifact_path(cfg.out_root, spec, precision, runtime)
     out.parent.mkdir(parents=True, exist_ok=True)
     imgsz = native_imgsz(spec)
-    if spec.family == "yolo":
+    if runtime == "onnx":
+        _export_onnx(cfg, spec, precision, imgsz, calibration_dir(cfg), out)
+    elif spec.family == "yolo":
         _export_yolo(cfg, spec, precision, imgsz, calibration_yaml(cfg), out)
     else:
         _export_rfdetr(cfg, spec, precision, calibration_dir(cfg), out)
     sidecar = out.with_suffix(out.suffix + ".json")
     sidecar.write_text(json.dumps({
-        "model": spec.name, "family": spec.family, "precision": precision, "imgsz": imgsz,
+        "model": spec.name, "family": spec.family, "precision": precision,
+        "runtime": runtime, "imgsz": imgsz,
         "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "calibration_images": cfg.calibration_images if precision == "int8" else 0,
     }, indent=1))
     return out
+
+
+def _export_onnx(cfg: BenchConfig, spec: ModelSpec, precision: str, imgsz: int,
+                 calib_dir: Path, out: Path) -> None:
+    """FP32: the framework's ONNX export. INT8: static QDQ quantization (entropy calibration)
+    of that graph — the TensorRT-free INT8 path for dev machines and CPU."""
+    fp32_onnx = out.parent / f"{spec.name}_fp32.onnx"
+    if precision == "fp32" or not fp32_onnx.exists():
+        search_dirs = (out.parent, Path.cwd())
+        before = {p for d in search_dirs for p in d.glob("*.onnx")}
+        if spec.family == "yolo":
+            from ultralytics import YOLO
+            produced = Path(YOLO(spec.weights).export(format="onnx", imgsz=imgsz, batch=1))
+        else:
+            from rfdetr import RFDETRNano
+            RFDETRNano().export(format="onnx")
+            produced = next(p for d in search_dirs for p in d.glob("*.onnx")
+                            if p not in before)
+        if produced.resolve() != fp32_onnx.resolve():
+            shutil.move(str(produced), fp32_onnx)
+    if precision == "fp32":
+        if out.resolve() != fp32_onnx.resolve():
+            shutil.copy2(fp32_onnx, out)
+        return
+    _quantize_int8(fp32_onnx, out, calib_dir, spec, imgsz, cfg.onnx_calibration_images)
+
+
+def _quantize_int8(fp32_onnx: Path, out: Path, calib_dir: Path, spec: ModelSpec,
+                   imgsz: int, n_calib: int) -> None:
+    import onnxruntime as ort
+    from onnxruntime.quantization import (CalibrationDataReader, CalibrationMethod,
+                                          QuantFormat, QuantType, quantize_static)
+    from .preprocess import PREPROCESS
+    pre_fn = PREPROCESS[spec.family]
+
+    class Reader(CalibrationDataReader):
+        """Feeds preprocessed calibration blobs lazily (one image in memory at a time)."""
+        def __init__(self, images, input_name):
+            self.input_name = input_name
+            self.images = images
+            self.i = 0
+
+        def get_next(self):
+            if self.i >= len(self.images):
+                return None
+            blob, _ = pre_fn(_read_bgr(self.images[self.i]), imgsz)
+            self.i += 1
+            return {self.input_name: blob}
+
+    images = sorted(p for p in calib_dir.iterdir()
+                    if p.suffix.lower() in (".jpg", ".jpeg", ".png"))[:n_calib]
+    input_name = ort.InferenceSession(str(fp32_onnx),
+                                      providers=["CPUExecutionProvider"]).get_inputs()[0].name
+    # MinMax, not Entropy: ORT's Entropy calibrator buffers intermediate tensors for every
+    # calibration image (tens of GB at 640px); MinMax keeps running min/max only and matches
+    # TensorRT's own GPU default. The Jetson/TensorRT path uses entropy natively.
+    quantize_static(str(fp32_onnx), str(out), Reader(images, input_name),
+                    quant_format=QuantFormat.QDQ,
+                    activation_type=QuantType.QUInt8, weight_type=QuantType.QInt8,
+                    calibrate_method=CalibrationMethod.MinMax,
+                    nodes_to_exclude=_head_nodes(fp32_onnx))
+
+
+def _head_nodes(fp32_onnx: Path) -> list[str]:
+    """Nodes that produce the graph outputs (and the head convs behind a final Concat/Reshape).
+
+    Detection heads mix box coordinates (0..1000+) and class scores (0..1) in one tensor;
+    per-tensor INT8 scales tuned to the coordinates crush the scores to zero. Keeping the head
+    in FP32 is the standard fix (TensorRT does the equivalent per-layer fallback itself).
+    """
+    import onnx
+    graph = onnx.load(str(fp32_onnx)).graph
+    producer = {o: n for n in graph.node for o in n.output}
+    exclude = set()
+    for out in graph.output:
+        node = producer.get(out.name)
+        if node is None:
+            continue
+        exclude.add(node.name)
+        if node.op_type in ("Concat", "Split", "Slice", "Transpose", "Reshape", "Gather"):
+            for inp in node.input:
+                parent = producer.get(inp)
+                if parent is not None:
+                    exclude.add(parent.name)
+    return sorted(n for n in exclude if n)
+
+
+def _read_bgr(path: Path) -> np.ndarray:
+    import cv2
+    img = cv2.imread(str(path))
+    if img is None:
+        raise ValueError(f"could not read {path}")
+    return img
 
 
 def _export_yolo(cfg: BenchConfig, spec: ModelSpec, precision: str, imgsz: int,

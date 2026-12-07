@@ -45,6 +45,26 @@ bash scripts/detect_demo.sh
 `detect_demo.sh` is the smoke test: export YOLO26n FP32, 100-frame latency run, 50-image accuracy
 run, report.
 
+## Running without a Jetson (dev / simulation mode)
+
+The harness is backend-pluggable, so the whole matrix also runs on a workstation with **ONNX
+Runtime** instead of TensorRT: `--runtime onnx` on every script (or leave `--runtime auto`, which
+picks TensorRT when an engine exists and ONNX otherwise). FP32 uses the framework's ONNX export;
+INT8 uses static QDQ quantization (entropy calibration, same 512-image subset) via
+`onnxruntime.quantization` — no TensorRT needed. A CUDA build of torch/onnxruntime is used when
+available, else CPU.
+
+```bash
+python -m venv .venv-detect && .venv-detect/Scripts/pip install torch torchvision \
+  --index-url https://download.pytorch.org/whl/cu126   # or the cpu index on a GPU-less machine
+.venv-detect/Scripts/pip install -r requirements-detect.txt
+.venv-detect/Scripts/python scripts/detect_export.py --runtime onnx
+# then the same detect_* commands with --runtime auto
+```
+
+Dev-machine numbers are for **relative comparison only** (model vs model, FP32 vs INT8); they are
+not Jetson latency. The report's backend column says which runtime produced each row.
+
 ## Full matrix
 
 ```bash

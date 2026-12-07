@@ -3,12 +3,13 @@
 # docs/detect_bench.md.
 numpy>=2.0
 opencv-python>=4.10
-supervision>=0.25     # ByteTrack (same tracker for every model) + Detections
+supervision>=0.25,<0.31  # ByteTrack (same tracker for every model); removed in supervision 0.31+
 psutil>=6.0           # process RSS in the monitor
 matplotlib>=3.9       # sustained-run figure
 pyyaml>=6.0
 tqdm>=4.66
 huggingface_hub>=0.26 # dataset download (no account needed)
+polars>=1.0           # reading the parquet dataset shards
 
 # Torch is platform-specific and NOT pinned here:
 #   Jetson: install the JetPack wheel first (the Dockerfile does; see docs/detect_bench.md)
@@ -21,6 +22,7 @@ rfdetr>=1.9           # RFDETRNano + export(format="tensorrt", quantization="int
 onnx>=1.17            # intermediate graph for TensorRT builds
 onnxslim>=0.1.50
 polygraphy>=0.49      # rfdetr's TensorRT export path
+onnxruntime>=1.20     # fallback runtime where TensorRT is unavailable (dev machines, CPU)
 
 # tensorrt is deliberately absent: on Jetson it ships with JetPack (pip-installing it breaks the
 # L4T build); on x86 install it yourself before exporting (pip install tensorrt).

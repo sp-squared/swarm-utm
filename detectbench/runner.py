@@ -45,10 +45,11 @@ def make_decoder(cfg: BenchConfig, spec, backend: Backend, conf_thr: float | Non
                                              thr, cfg.nms_iou, keep_names=keep)
 
 
-def prepare(cfg: BenchConfig, model: str, precision: str, source_path: Path | None = None):
+def prepare(cfg: BenchConfig, model: str, precision: str, source_path: Path | None = None,
+            runtime: str = "auto"):
     """-> (backend, pre_fn, decode_fn, source, imgsz). source is None when no frames are needed."""
     spec = cfg.model(model)
-    backend = load_backend(cfg, spec, precision)
+    backend = load_backend(cfg, spec, precision, runtime)
     pre_fn, imgsz = make_pre_fn(cfg, spec, backend)
     decode_fn = make_decoder(cfg, spec, backend)
     source = make_source(source_path) if source_path else None

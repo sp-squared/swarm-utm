@@ -21,9 +21,9 @@ MAP_CONF_FLOOR = 0.01  # decode floor for the mAP PR curve (the operating thresh
 
 
 def run_accuracy(cfg: BenchConfig, model: str, precision: str,
-                 limit: int | None = None) -> dict:
+                 limit: int | None = None, runtime: str = "auto") -> dict:
     import cv2
-    backend, pre_fn, decode_fn, _, imgsz = prepare(cfg, model, precision)
+    backend, pre_fn, decode_fn, _, imgsz = prepare(cfg, model, precision, runtime=runtime)
     if not backend.integrated:
         # mAP wants the full score curve, so decode with a low floor, not the operating threshold
         from .runner import make_decoder

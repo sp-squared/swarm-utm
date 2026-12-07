@@ -82,13 +82,17 @@ def make_source(path: Path):
 
 def run_pipeline(backend: Backend, pre_fn: Callable, decode_fn: Callable, source,
                  n_frames: int, tracker=None, pace_fps: float | None = None,
-                 on_frame: Callable | None = None) -> list[FrameTiming]:
-    """Run n_frames through the full path. on_frame(idx, frame, dets) is called after decode."""
+                 on_frame: Callable | None = None,
+                 max_duration_s: float | None = None) -> list[FrameTiming]:
+    """Run n_frames through the full path. on_frame(idx, frame, dets) is called after decode.
+    Stops early once max_duration_s of wall time has passed (sustained runs are time-bounded)."""
     timings: list[FrameTiming] = []
     period = 1.0 / pace_fps if pace_fps else None
     run_start = time.perf_counter()
     for idx, frame in enumerate(source.frames(n_frames)):
         t_start = time.perf_counter()
+        if max_duration_s is not None and t_start - run_start > max_duration_s:
+            break
         if backend.integrated:
             t1 = time.perf_counter()
             dets = backend.infer_frame(frame)

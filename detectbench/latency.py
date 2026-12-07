@@ -34,9 +34,9 @@ def summarize_timings(timings, budgets_ms) -> dict:
 
 def run_latency(cfg: BenchConfig, model: str, precision: str,
                 source_path: Path | None = None, frames: int | None = None,
-                warmup: int | None = None) -> dict:
+                warmup: int | None = None, runtime: str = "auto") -> dict:
     backend, pre_fn, decode_fn, source, imgsz = prepare(
-        cfg, model, precision, source_path or default_source(cfg))
+        cfg, model, precision, source_path or default_source(cfg), runtime)
     out = run_dir(cfg, model, precision, "latency")
     monitor = Monitor(cfg.monitor_hz, cfg.monitor_backend, out / "monitor.jsonl")
     tracker = ByteTracker(cfg.score_threshold, int(cfg.sustained_fps))

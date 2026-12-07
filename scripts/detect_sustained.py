@@ -22,11 +22,12 @@ ap.add_argument("--model", required=True)
 ap.add_argument("--precision", required=True, help="fp32 | int8 | torch")
 ap.add_argument("--source", type=Path, help="frame source (default: the dataset's eval images)")
 ap.add_argument("--duration", type=float, help="seconds (default: config, 600)")
+ap.add_argument("--runtime", choices=["auto", "trt", "onnx"], default="auto")
 args = ap.parse_args()
 
 cfg = load_config(args.config)
 r = run_sustained(cfg, args.model, args.precision, source_path=args.source,
-                  duration_s=args.duration)
+                  duration_s=args.duration, runtime=args.runtime)
 f, l = r["first_window"]["total_ms"], r["last_window"]["total_ms"]
 print(json.dumps({"model": args.model, "precision": args.precision,
                   "first_min_p50_p95": [f["p50"], f["p95"]],

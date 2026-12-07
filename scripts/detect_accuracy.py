@@ -20,10 +20,11 @@ ap.add_argument("--config", type=Path, default=ROOT / "configs/detect_bench.yaml
 ap.add_argument("--model", required=True)
 ap.add_argument("--precision", required=True, help="fp32 | int8 | torch")
 ap.add_argument("--limit", type=int, help="max eval images (default: config)")
+ap.add_argument("--runtime", choices=["auto", "trt", "onnx"], default="auto")
 args = ap.parse_args()
 
 cfg = load_config(args.config)
-r = run_accuracy(cfg, args.model, args.precision, limit=args.limit)
+r = run_accuracy(cfg, args.model, args.precision, limit=args.limit, runtime=args.runtime)
 print(json.dumps({"model": args.model, "precision": args.precision,
                   "zero_shot": r["zero_shot"], "map50": round(r["map50"], 4),
                   "n_images": r["n_images"], "n_gt": r["n_gt"],

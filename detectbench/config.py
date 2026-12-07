@@ -35,6 +35,7 @@ class BenchConfig:
     dataset: DatasetSpec
     calibration_images: int
     calibration_seed: int
+    onnx_calibration_images: int
     score_threshold: float
     nms_iou: float
     zero_shot_map: dict[str, str]
@@ -86,6 +87,7 @@ def load_config(path: Path | str, root: Path = ROOT) -> BenchConfig:
                             eval_limit=int(ds.get("eval_limit", 0))),
         calibration_images=int(cal.get("images", 512)),
         calibration_seed=int(cal.get("seed", 0)),
+        onnx_calibration_images=int(cal.get("onnx_images", 128)),
         score_threshold=float(pre.get("score_threshold", 0.25)),
         nms_iou=float(pre.get("nms_iou", 0.45)),
         zero_shot_map=dict(cfg.get("zero_shot_map") or {}),

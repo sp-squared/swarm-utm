@@ -21,12 +21,14 @@ def _window(timings, t_lo: float, t_hi: float):
 
 
 def run_sustained(cfg: BenchConfig, model: str, precision: str,
-                  source_path: Path | None = None, duration_s: float | None = None) -> dict:
+                  source_path: Path | None = None, duration_s: float | None = None,
+                  runtime: str = "auto") -> dict:
     backend, pre_fn, decode_fn, source, imgsz = prepare(
-        cfg, model, precision, source_path or default_source(cfg))
+        cfg, model, precision, source_path or default_source(cfg), runtime)
     out = run_dir(cfg, model, precision, "sustained")
     duration = duration_s or cfg.sustained_duration_s
-    n_frames = int(duration * cfg.sustained_fps)
+    # time-bounded: on hardware slower than the cadence the run still lasts `duration` seconds
+    n_frames = int(duration * cfg.sustained_fps * 4)  # upper bound only
     monitor = Monitor(cfg.monitor_hz, cfg.monitor_backend, out / "monitor.jsonl")
     tracker = ByteTracker(cfg.score_threshold, int(cfg.sustained_fps))
     monitor.start()
@@ -34,7 +36,8 @@ def run_sustained(cfg: BenchConfig, model: str, precision: str,
     try:
         run_pipeline(backend, pre_fn, decode_fn, source, 30, tracker=tracker)  # warm the clocks
         timings = run_pipeline(backend, pre_fn, decode_fn, source, n_frames,
-                               tracker=tracker, pace_fps=cfg.sustained_fps)
+                               tracker=tracker, pace_fps=cfg.sustained_fps,
+                               max_duration_s=duration)
     finally:
         mem = monitor.stop()
         backend.close()

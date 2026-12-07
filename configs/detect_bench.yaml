@@ -21,11 +21,12 @@ dataset:
   name: drone-detection-hf     # Hugging Face pathikg/drone-detection-dataset (COCO, MIT)
   root: data/detect/drone-detection-hf
   fallback: dut-anti-uav       # manual drop-in, see docs/detect_bench.md
-  eval_split: val              # mAP and recall bins are computed on this split
+  eval_split: test             # mAP and recall bins are computed on this split (dataset has train+test)
   eval_limit: 2000             # cap on eval images per config (0 = all)
 
 calibration:
-  images: 512                  # INT8 calibration subset, drawn once from the train split
+  images: 512                  # INT8 calibration subset, drawn once from the train split (TensorRT)
+  onnx_images: 128             # smaller subset for onnxruntime QDQ (its calibrator holds stats in RAM)
   seed: 0
 
 preprocess:

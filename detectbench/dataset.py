@@ -48,20 +48,63 @@ DUT-Anti-UAV (https://github.com/wangdongdut/DUT-Anti-UAV) works after conversio
 
 
 def _convert_snapshot(snap: Path, root: Path) -> None:
-    """Roboflow-style export (train/valid/test dirs with _annotations.coco.json) -> normalized."""
+    """Normalize the snapshot: roboflow-style COCO export, or HF parquet shards."""
     ann_files = sorted(snap.rglob("_annotations.coco.json")) or sorted(snap.rglob("*.coco.json"))
-    for ann in ann_files:
-        split = _SPLIT_NAMES.get(ann.parent.name.lower(), ann.parent.name.lower())
+    if ann_files:
+        for ann in ann_files:
+            split = _SPLIT_NAMES.get(ann.parent.name.lower(), ann.parent.name.lower())
+            img_out = root / "images" / split
+            img_out.mkdir(parents=True, exist_ok=True)
+            coco = json.loads(ann.read_text())
+            for img in coco.get("images", []):
+                src = ann.parent / img["file_name"]
+                if src.exists():
+                    shutil.copy2(src, img_out / Path(img["file_name"]).name)
+                    img["file_name"] = f"{split}/{Path(img['file_name']).name}"
+            (root / "annotations").mkdir(parents=True, exist_ok=True)
+            (root / "annotations" / f"instances_{split}.json").write_text(json.dumps(coco))
+        return
+    shards = sorted(snap.rglob("*.parquet"))
+    if shards:
+        _convert_parquet(shards, root)
+        return
+    raise RuntimeError(f"no COCO json or parquet shards found in {snap}")
+
+
+def _convert_parquet(shards: list[Path], root: Path) -> None:
+    """HF datasets parquet shards (image bytes + objects.bbox/category) -> images/ + COCO json."""
+    try:
+        import polars as pl
+    except ImportError as e:
+        raise RuntimeError("reading the parquet dataset needs polars "
+                           "(pip install polars)") from e
+    splits: dict[str, list[Path]] = {}
+    for shard in shards:
+        name = shard.name.lower()
+        split = "train" if "train" in name else "test" if "test" in name else "val"
+        splits.setdefault(split, []).append(shard)
+    for split, files in splits.items():
         img_out = root / "images" / split
         img_out.mkdir(parents=True, exist_ok=True)
-        coco = json.loads(ann.read_text())
-        for img in coco.get("images", []):
-            src = ann.parent / img["file_name"]
-            if src.exists():
-                shutil.copy2(src, img_out / Path(img["file_name"]).name)
-                img["file_name"] = f"{split}/{Path(img['file_name']).name}"
+        images, annotations = [], []
+        n = 0
+        for shard in files:
+            for row in pl.read_parquet(shard).iter_rows(named=True):
+                fname = f"{n:06d}.jpg"
+                n += 1
+                (img_out / fname).write_bytes(row["image"]["bytes"])
+                image_id = int(row["image_id"])
+                images.append({"id": image_id, "file_name": f"{split}/{fname}",
+                               "width": int(row["width"]), "height": int(row["height"])})
+                for bbox, cat in zip(row["objects"]["bbox"], row["objects"]["category"]):
+                    x, y, w, h = (float(v) for v in bbox)
+                    annotations.append({"id": len(annotations), "image_id": image_id,
+                                        "bbox": [x, y, w, h], "area": w * h,
+                                        "category_id": int(cat)})
         (root / "annotations").mkdir(parents=True, exist_ok=True)
-        (root / "annotations" / f"instances_{split}.json").write_text(json.dumps(coco))
+        (root / "annotations" / f"instances_{split}.json").write_text(json.dumps(
+            {"images": images, "annotations": annotations,
+             "categories": [{"id": 0, "name": "drone"}]}))
 
 
 def load_coco(ann_json: Path) -> list[dict]:
