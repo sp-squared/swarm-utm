@@ -69,9 +69,9 @@ def test_decode_yolo_end2end():
 def test_decode_detr_maps_coords_and_classes():
     meta = PreMeta(orig_w=640, orig_h=480, in_w=384, in_h=384,
                    scale_x=384 / 640, scale_y=384 / 480)
-    logits = np.full((1, 2, 80), -10.0)
-    logits[0, 0, AIRPLANE] = 10.0
-    logits[0, 1, PERSON] = 10.0
+    logits = np.full((1, 2, 91), -10.0)      # rfdetr: sparse COCO 91-id space
+    logits[0, 0, 5] = 10.0                   # airplane = id 5 in the 91-id space
+    logits[0, 1, 1] = 10.0                   # person = id 1 -> dropped by the zero-shot map
     outputs = {"dets": np.array([[[0.5, 0.5, 0.25, 0.25], [0.1, 0.1, 0.05, 0.05]]]),
                "labels": logits}
     dets = decode_detr(outputs, meta, 0.25, keep_names=KEEP)

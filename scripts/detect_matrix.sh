@@ -4,6 +4,9 @@
 #   bash scripts/detect_matrix.sh                     # TensorRT (Jetson)
 #   bash scripts/detect_matrix.sh --runtime onnx      # dev machine / no TensorRT
 #   bash scripts/detect_matrix.sh --runtime onnx --quick   # short versions of each run
+#
+# Windows: run from Git Bash, not PowerShell's `bash` (that is WSL — its python3 does not see the
+# .venv-detect venv and fails with ModuleNotFoundError).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 RUNTIME=trt

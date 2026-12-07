@@ -65,6 +65,23 @@ python -m venv .venv-detect && .venv-detect/Scripts/pip install torch torchvisio
 Dev-machine numbers are for **relative comparison only** (model vs model, FP32 vs INT8); they are
 not Jetson latency. The report's backend column says which runtime produced each row.
 
+Practical notes from bringing up the ONNX path (all handled in code, listed for the record):
+
+* `supervision` is pinned `<0.31` — ByteTrack was removed from supervision in 0.31; 0.30.x is the
+  last line that has it and still satisfies rfdetr.
+* torch/torchvision must be a matched pair from the same index (e.g. 2.10.0+cu126 / 0.25.0+cu126).
+  A plain `pip install -r requirements-detect.txt` after the torch install can silently replace a
+  CUDA torch with a CPU build — reinstall the pair with `--force-reinstall --no-deps` if that
+  happens. torchvision 0.29.x excludes Python 3.14.1, hence the 2.10 pair on this machine.
+* ONNX INT8 uses **MinMax** calibration on 128 images (`calibration.onnx_images`): onnxruntime's
+  Entropy calibrator buffers intermediate tensors for every calibration image (tens of GB at
+  640 px), and MinMax matches TensorRT's own GPU default. The detection **head is excluded from
+  quantization** (`_head_nodes`): box coordinates and class scores share one output tensor, and a
+  per-tensor INT8 scale tuned to the coordinates crushes the scores to zero — without the
+  exclusion, INT8 mAP collapses to 0. TensorRT does the equivalent per-layer fallback itself.
+* Sustained runs are **time-bounded**, not frame-bounded: on hardware slower than the 30 FPS
+  cadence the run still lasts exactly `duration_s` of wall time.
+
 ## Full matrix
 
 ```bash

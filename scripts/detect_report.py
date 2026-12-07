@@ -21,7 +21,8 @@ args = ap.parse_args()
 
 cfg = load_config(args.config)
 out, warnings = write_report(cfg, args.out)
-print(out.read_text())
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windows consoles default to cp1252
+print(out.read_text(encoding="utf-8"))
 for w in warnings:
     print(f"WARNING: {w}", file=sys.stderr)
 print(f"-> {out}")

@@ -165,5 +165,5 @@ def write_report(cfg: BenchConfig, out_md: Path) -> tuple[Path, list[str]]:
     rows = collect(cfg.out_root)
     if not rows:
         raise SystemExit(f"no runs under {cfg.out_root}; run the detect_* scripts first")
-    out_md.write_text(render(rows, cfg))
+    out_md.write_text(render(rows, cfg), encoding="utf-8")
     return out_md, sanity_checks(rows)

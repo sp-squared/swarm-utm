@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .models import COCO_CLASSES, DRONE
+from .models import COCO_91_CLASSES, COCO_CLASSES, DRONE
 
 
 @dataclass(frozen=True)
@@ -138,8 +138,9 @@ def decode_detr(outputs, meta: PreMeta, conf_thr: float,
     """RF-DETR raw outputs: dict (or name->array mapping) with box and logit tensors.
 
     Boxes are normalized cxcywh; labels are per-query class logits (sigmoid, not softmax: DETR).
+    RF-DETR's label space is the sparse COCO 91-id space (airplane=5, bird=16, kite=38).
     """
-    class_names = class_names or COCO_CLASSES
+    class_names = class_names or COCO_91_CLASSES
     if isinstance(outputs, dict):
         get = lambda *keys: next((outputs[k] for k in keys if k in outputs), None)  # noqa: E731
         boxes = get("dets", "pred_boxes", "boxes")

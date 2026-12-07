@@ -21,7 +21,7 @@ import numpy as np
 
 from .config import BenchConfig, ModelSpec
 from .decode import _finish  # zero-shot filter + coord map-back, shared with the decoders
-from .models import COCO_CLASSES, artifact_path, onnx_path
+from .models import COCO_91_CLASSES, COCO_CLASSES, artifact_path, onnx_path
 
 
 class Backend:
@@ -191,7 +191,7 @@ class TorchRfdetrBackend(Backend):
             return np.zeros((0, 6), dtype=np.float32)
         meta = _identity_meta(frame_bgr)
         return _finish(det.xyxy, det.confidence, det.class_id, meta, 0.0,
-                       COCO_CLASSES, self._keep)
+                       COCO_91_CLASSES, self._keep)  # rfdetr class ids are the COCO 91-id space
 
     _keep: set = frozenset()
 
@@ -277,7 +277,7 @@ def _export_onnx(cfg: BenchConfig, spec: ModelSpec, precision: str, imgsz: int,
     of that graph — the TensorRT-free INT8 path for dev machines and CPU."""
     fp32_onnx = out.parent / f"{spec.name}_fp32.onnx"
     if precision == "fp32" or not fp32_onnx.exists():
-        search_dirs = (out.parent, Path.cwd())
+        search_dirs = (out.parent, Path.cwd(), Path.cwd() / "output")  # rfdetr writes ./output/
         before = {p for d in search_dirs for p in d.glob("*.onnx")}
         if spec.family == "yolo":
             from ultralytics import YOLO
@@ -285,8 +285,11 @@ def _export_onnx(cfg: BenchConfig, spec: ModelSpec, precision: str, imgsz: int,
         else:
             from rfdetr import RFDETRNano
             RFDETRNano().export(format="onnx")
-            produced = next(p for d in search_dirs for p in d.glob("*.onnx")
-                            if p not in before)
+            candidates = [p for d in search_dirs for p in d.glob("*.onnx") if p not in before]
+            if not candidates:  # a previous run already exported it: reuse the rfdetr file
+                candidates = [p for d in search_dirs for p in d.glob("*.onnx")
+                              if "rfdetr" in p.name]
+            produced = max(candidates, key=lambda p: p.stat().st_mtime)
         if produced.resolve() != fp32_onnx.resolve():
             shutil.move(str(produced), fp32_onnx)
     if precision == "fp32":
