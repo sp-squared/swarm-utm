@@ -31,13 +31,15 @@ class Waypoint:
 @dataclass
 class Mission:
     id: int
-    kind: str                 # delivery | emergency | inspection
+    kind: str                 # delivery | emergency | inspection | intruder
     priority: int             # 0 = highest (emergency)
     release_t: float          # s, when the mission may take off
     hub: str
     pad: int
     waypoints: list = field(default_factory=list)
     meta: dict = field(default_factory=dict)
+    cooperative: bool = True  # False (intruder): no Remote ID broadcast and no DAA — others'
+                              # cameras are the only way to see it, and it avoids nobody
 
     def to_json(self):
         return asdict(self)
@@ -223,3 +225,47 @@ def _make(air, kind, t, rng, rp, pad_next):
     pad_next[hub.name] += 1
     return Mission(-1, kind, prio, round(t, 2), hub.name, pad, wps,
                    meta | {"start": [px, py, hub.elevation]})
+
+
+def _boundary_point(air: Airspace, rng, margin: float = 5.0):
+    """A random point on the airspace boundary, `margin` inside the bounds."""
+    xmin, ymin, xmax, ymax = air.bounds
+    u = rng.uniform()
+    edge = rng.integers(4)
+    if edge == 0:
+        return xmin + margin, ymin + u * (ymax - ymin)
+    if edge == 1:
+        return xmax - margin, ymin + u * (ymax - ymin)
+    if edge == 2:
+        return xmin + u * (xmax - xmin), ymin + margin
+    return xmin + u * (xmax - xmin), ymax - margin
+
+
+def generate_intruders(air: Airspace, rate_per_h: float, duration_s: float, seed: int,
+                       rp: RoutingParams = RoutingParams(), max_tries: int = 50) -> list[Mission]:
+    """Non-cooperative intruders: straight crossings of the airspace at a random cruise altitude,
+    Poisson-released over [0, duration_s). They file no intent (the scheduler never sees them),
+    broadcast no Remote ID and run no separation policy — the classic DAA threat. Routes still
+    clear buildings and no-fly zones (an intruder is uncooperative, not suicidal). Ids are -1:
+    the caller assigns them when appending to the mission list."""
+    rng = np.random.default_rng(seed)
+    xmin, ymin, xmax, ymax = air.bounds
+    span = max(xmax - xmin, ymax - ymin)
+    t, missions = 0.0, []
+    while rate_per_h > 0:
+        t += rng.exponential(3600.0 / rate_per_h)
+        if t >= duration_s:
+            break
+        for _ in range(max_tries):
+            a, b = _boundary_point(air, rng), _boundary_point(air, rng)
+            if math.dist(a, b) < 0.5 * span:
+                continue                        # short hops skim a corner; keep real crossings
+            z = rng.uniform(rp.layer_base_m - rp.layer_step_m, air.ceiling_m)
+            start = (a[0], a[1], z)
+            wps = [Waypoint(b[0], b[1], z, tag="cross")]
+            if not route_clear(air, start, wps, rp):
+                continue
+            missions.append(Mission(-1, "intruder", 3, round(t, 2), "", -1, wps,
+                                    {"start": [a[0], a[1], z]}, cooperative=False))
+            break
+    return missions

@@ -232,11 +232,34 @@ to range through a 640 px reference camera of configurable FOV), and tracks foll
 ByteTrack-style confirm/coast. A camera cannot read Remote ID, so vision targets get no priority
 and no stall state: 50/50 ORCA share, never right of way. The low-altitude and terminal-area
 target exclusions match the broadcast model, so hub sequencing (milestone 5) is unaffected.
-The broadcast default is unchanged and reproduces earlier milestones bit for bit. First seed-1
-x1 comparison: 4 en-route LoS with vision vs 1 with broadcast — the cost of ~15 FPS, 65-120 ms
-pipeline latency, and zero-shot recall at range. Fine-tuned checkpoints (the benchmark's planned
-follow-up) raise the recall numbers and close some of that gap. The twin's prediction rollouts
-fork the fleet but not the sensor state, so vision sensing is Tier A only for now.
+The broadcast default is unchanged and reproduces earlier milestones bit for bit. The twin's
+prediction rollouts fork the fleet but not the sensor state, so vision sensing is Tier A only for
+now. (The step-3 mixed-perception work refined this: see S51.)
+
+## Non-cooperative intruders and mixed perception
+
+**S51. Cooperation and control are the same flag; Remote ID and the camera are separate
+channels.** A mission is `cooperative` (default) or not (`generate_intruders`: straight boundary-
+to-boundary crossings at a random cruise altitude, Poisson-released, route still clearing
+buildings and no-fly zones — uncooperative, not suicidal). A non-cooperative vehicle runs no DAA
+and avoids nobody (`cooperative` in the policy ctx removes it from the controlled set), broadcasts
+no Remote ID (invisible to the broadcast neighbour model), and files no intent (appended after
+scheduling; excluded from intents.json, conformance and strategic-conflict metrics; LoS events
+involving one are tagged `intruder`). Perception in `OrcaPolicy` is then per target and per
+channel: with `broadcast_rid` (default), cooperative targets arrive as perfect Remote ID truth
+and only non-cooperative ones come through the camera; `broadcast_rid: false` models a world
+without Remote ID, where everything is camera-tracked. Two camera-target rules follow from the
+physics: the avoidance share is 50/50 only against a cooperative (reciprocating) target — an
+intruder takes none of the avoidance, so the controlled vehicle takes it all — and the default
+camera system is a 360 deg array (`coverage_deg`), because a body-fixed forward camera loses the
+threat exactly when the vehicle dodges sideways (observed in testing: the track dropped mid-dodge
+and the pair collided). Findings from the first intruder sweep (mini_town, seed 1, 120 intruders/h,
+x1 demand): 8 of 9 en-route LoS involve intruders; 5 of those are intruder-intruder pairs, which
+nothing in the fleet can prevent; and the coop-intruder events are insensitive even to a
+near-perfect detector (recall 0.5-0.9), because the encounters happen during the delivery's final
+descent, where the vertical profile is fixed and the 15 m conformance corridor caps the lateral
+dodge — horizontal ORCA cannot protect a descending vehicle. Camera DAA needs a
+descend-only-when-clear rule or a vertical dimension before it can help there; that is step 4.
 
 **S45. Gazebo Harmonic on Ubuntu 24.04 for Tier B, not Jetty.** PX4 v1.16.2's `px4-rc.gzsim` requires gz-sim >= 8
 and its `Tools/setup/ubuntu.sh` installs gz-harmonic on 24.04; its gz bridge builds against gz-transport 13 or 14.

@@ -41,7 +41,9 @@ class SimParams:
 class SeparationPolicy:
     """Adjusts desired velocities for separation. `none` = baseline; see swarm_sim.orca.OrcaPolicy.
 
-    ctx (per row of `ids`): leg_a / leg_b (k,3) current leg endpoints, priority (k,), airspace."""
+    ctx (per row of `ids`): leg_a / leg_b (k,3) current leg endpoints, priority (k,), airspace,
+    hubs_xy, cooperative (N,) bool over the whole fleet (False = intruder: not controlled,
+    invisible to Remote ID)."""
     name = "none"
 
     def adjust(self, fleet: KinematicFleet, ids: np.ndarray, desired: np.ndarray, ctx: dict | None = None) -> np.ndarray:
@@ -129,6 +131,7 @@ class Simulation:
         self.t_landed = np.full(n, np.nan)
         self.wp_times = [[] for _ in range(n)]          # time each waypoint was reached (holds: when the hold ended)
         self.prio = np.array([m.priority for m in missions], int)
+        self.coop = np.array([m.cooperative for m in missions], bool)
         self.hubs_xy = np.array([[h.x, h.y] for h in air.hubs]) if air.hubs else np.zeros((0, 2))
         self.log_every = max(1, round(1.0 / (sp.log_hz * sp.dt)))
         self.monitors, self.log = monitors, log
@@ -144,6 +147,7 @@ class Simulation:
         assert self.state[i] == "waiting", f"vehicle {i} is {self.state[i]}"
         self.missions[i] = mission
         self.prio[i] = mission.priority
+        self.coop[i] = mission.cooperative
         self.fleet.pos[i] = mission.meta["start"]
 
     def cancel(self, i: int):
@@ -214,7 +218,7 @@ class Simulation:
         fly, desired = fly[keep], desired[keep]
         if len(fly):
             ctx = {"leg_a": leg_a[keep], "leg_b": leg_b[keep], "priority": self.prio[fly], "airspace": self.air,
-                   "hubs_xy": self.hubs_xy}
+                   "hubs_xy": self.hubs_xy, "cooperative": self.coop}
             fleet.command_velocity(fly, self.policy.adjust(fleet, fly, desired, ctx))
         fleet.step(sp.dt)
         self._monitor()
@@ -256,7 +260,8 @@ class Simulation:
                 if ev is None:
                     open_pairs[key] = {"a": key[0], "b": key[1], "t_start": round(fleet.t, 2), "t_end": round(fleet.t, 2),
                                        "min_dist_m": d3, "x": float(mid[0]), "y": float(mid[1]), "z": float(mid[2]),
-                                       "terminal": term}
+                                       "terminal": term,
+                                       "intruder": bool(not (self.coop[i] and self.coop[j]))}
                 else:
                     ev["t_end"] = round(fleet.t, 2)
                     ev["terminal"] = ev["terminal"] or term

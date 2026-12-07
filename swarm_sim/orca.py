@@ -38,13 +38,18 @@ Choices for UTM traffic (all in `OrcaParams`):
 * Building / no-fly guard: if the new velocity would put the vehicle inside a building or no-fly
   zone within `guard_s`, the route velocity (which is clearance-checked) is used instead.
 
-Neighbour state comes from the fleet, i.e. perfect broadcast (Remote ID / ADS-B-like) with no
-latency or noise. Pass `sensor=VisionSensor(...)` (swarm_sim.sensing) to replace broadcast with the
-camera model parameterised by the Jetson detection benchmark (docs/results_detect.md): range- and
-FOV-limited detections at the measured frame rate and latency, tracker confirmation and coast.
-A vision-detected target carries no Remote ID priority and no observable stall state, so it splits
-the avoidance 50/50 and never receives right of way. `sense_m` bounds the broadcast model only;
-vision range and FOV are the sensor's parameters.
+Neighbour state by default comes from the fleet, i.e. perfect broadcast (Remote ID / ADS-B-like)
+with no latency or noise. Non-cooperative vehicles (ctx "cooperative" False — intruders) are
+invisible to broadcast and run no DAA themselves: they are neither controlled nor avoided.
+Pass `sensor=VisionSensor(...)` (swarm_sim.sensing) to add the camera model parameterised by the
+Jetson detection benchmark (docs/results_detect.md): range- and FOV-limited detections at the
+measured frame rate and latency, tracker confirmation and coast. With `broadcast_rid` (default)
+the camera supplements Remote ID — cooperative targets arrive as truth, intruders as camera
+tracks; with it off, even cooperative traffic is camera-only. A vision-detected target carries no
+Remote ID priority and no observable stall state, so it never receives right of way, and the
+avoidance share is 50/50 only against a cooperative (reciprocating) target — against a
+non-cooperative intruder, which takes none of the avoidance, the controlled vehicle takes it all. `sense_m` bounds the broadcast model only; vision range and FOV are the
+sensor's parameters.
 """
 from __future__ import annotations
 
@@ -76,6 +81,10 @@ class OrcaParams:
     stall_s: float = 10.0
     stall_progress_m: float = 1.0
     stall_want_ms: float = 1.0
+    broadcast_rid: bool = True    # cooperative vehicles share state via Remote ID. With a sensor:
+                                  # True = camera adds only non-cooperative targets; False =
+                                  # camera-only world, even cooperative traffic is vision-tracked.
+                                  # Meaningless without a sensor (broadcast is all there is).
 
 
 @dataclass
@@ -259,6 +268,9 @@ class OrcaPolicy:
         stalled = self.stall_t >= p.stall_s
         self.stats["stalled_agent_steps"] += int(stalled[ids].sum())
         sel = pos[ids, 2] >= p.min_alt_m                      # controlled and visible vehicles
+        coop = ctx.get("cooperative")
+        if coop is not None:
+            sel &= coop[ids]                              # intruders run no DAA and avoid nobody
         hubs = ctx.get("hubs_xy")
         if hubs is not None and len(hubs):
             dh = np.min(np.linalg.norm(pos[ids, None, :2] - hubs[None, :, :], axis=2), axis=1)
@@ -268,7 +280,7 @@ class OrcaPolicy:
             return out
         if self.sensor is not None:
             self.sensor.update(fleet, fleet.t)
-        tree = None if self.sensor is not None else cKDTree(pos[ctrl, :2])
+        tree = None if (self.sensor is not None and not p.broadcast_rid) else cKDTree(pos[ctrl, :2])
         k_of = {int(i): k for k, i in enumerate(ids)}
         prio = ctx.get("priority")
         leg_a, leg_b = ctx.get("leg_a"), ctx.get("leg_b")
@@ -282,7 +294,20 @@ class OrcaPolicy:
             soft = []
             if self.sensor is not None:
                 cands = []
+                if p.broadcast_rid:                     # cooperative targets arrive via Remote ID
+                    for b in tree.query_ball_point(pi, p.sense_m):
+                        if b == a:
+                            continue
+                        j = ctrl[b]
+                        dz = pos[j, 2] - pos[i, 2]
+                        dvz = vel[j, 2] - vel[i, 2]
+                        closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
+                        if abs(dz) - closing >= p.v_sep_m + p.v_margin_m:
+                            continue
+                        cands.append((float(np.sum((pos[j, :2] - pi) ** 2)), int(j), None, None))
                 for j, pj, vj in self.sensor.neighbours(int(i)):
+                    if p.broadcast_rid and j >= 0 and (coop is None or coop[j]):
+                        continue                        # cooperative: Remote ID truth already covers it
                     if pj[2] < p.min_alt_m:             # same target exclusion as broadcast:
                         continue                        # terminal ops belong to hub sequencing
                     if hubs is not None and len(hubs) and \
@@ -294,11 +319,23 @@ class OrcaPolicy:
                     if abs(dz) - closing >= p.v_sep_m + p.v_margin_m:
                         continue
                     cands.append((float(np.sum((pj[:2] - pi) ** 2)), j, pj, vj))
-                for _, j, pj, vj in sorted(cands)[:p.max_neighbours]:
-                    if stalled[i]:                      # right of way; a camera cannot see stalls
-                        self.stats["right_of_way_pairs"] += 1
+                for _, j, pj, vj in sorted(cands, key=lambda c: (c[0], c[1]))[:p.max_neighbours]:
+                    if pj is not None:                  # camera track: unknown priority and stalls
+                        if stalled[i]:                  # right of way; a camera cannot see stalls
+                            self.stats["right_of_way_pairs"] += 1
+                            continue
+                        # reciprocity only between DAA peers: a non-cooperative target takes none
+                        # of the avoidance, so i takes it all; a ghost gets the same caution
+                        share = 0.5 if (j >= 0 and (coop is None or coop[j])) else 1.0
+                        soft.append(orca_line(pi, vi, pj[:2], vj[:2], r, p.tau_s, self.dt, share))
                         continue
-                    soft.append(orca_line(pi, vi, pj[:2], vj[:2], r, p.tau_s, self.dt, 0.5))
+                    pa, pb = (prio[k], prio[k_of[j]]) if prio is not None else (0, 0)
+                    share = self._share(int(i), j, pa, pb, stalled)
+                    if stalled[i] or stalled[j]:
+                        self.stats["right_of_way_pairs"] += 1
+                        if share == 0.0:
+                            continue          # right of way: proceed; j takes the whole avoidance
+                    soft.append(orca_line(pi, vi, pos[j, :2], vel[j, :2], r, p.tau_s, self.dt, share))
             else:
                 nb = tree.query_ball_point(pi, p.sense_m)
                 cands = []

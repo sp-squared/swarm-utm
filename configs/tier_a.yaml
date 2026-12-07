@@ -5,6 +5,8 @@ demand_per_hour:                 # Poisson release rates
   delivery: 60
   emergency: 4
   inspection: 8
+  intruder: 0                    # non-cooperative straight-line crossings: no Remote ID, no DAA,
+                                 # invisible to the scheduler; only a vision sensor sees them
 vehicle: {}                      # overrides of swarm_sim.vehicle.VehicleParams (PX4 x500 defaults)
 routing: {}                      # overrides of swarm_sim.missions.RoutingParams
 intent:                          # swarm_sim.intents.IntentParams
@@ -32,6 +34,8 @@ orca:                            # swarm_sim.orca.OrcaParams (h_sep_m, v_sep_m, 
   corridor_m: 15                 # max cross-track offset; intent lateral buffer is 20 m
   corridor_gain: 0.5
   stall_s: 10                    # right of way after 10 s blocked (see swarm_sim/orca.py)
+  broadcast_rid: true            # cooperative traffic shares state via Remote ID; false = camera-only
+                                 # world (needs `sensing`), even cooperative targets are vision-tracked
 sensing: null                    # null: perfect broadcast | vision: camera model (docs/results_detect.md)
 # sensing:                       # swarm_sim.sensing.VisionParams; enables --sensing vision by default
 #   model: yolo26n

@@ -36,6 +36,8 @@ def conformance(result, intents_by_mission: dict, margin_mm: int = 0, inside=ins
     ok = tot = 0
     worst = []
     for i, m in enumerate(result.missions):
+        if m.id not in intents_by_mission:
+            continue                    # intruders file no intent
         boxes = intents_by_mission[m.id]
         for k, t in enumerate(result.times):
             p = result.tracks[k, i]
@@ -59,14 +61,16 @@ def summarise(result, vp: VehicleParams = VehicleParams(), ip: IntentParams = In
     for s, m in zip(st, result.missions):
         if s["landed_t"] is None:
             continue
+        durations.append(s["landed_t"] - s["takeoff_t"])
+        if not m.cooperative:
+            continue                        # intruders have no filed plan to be late against
         plan = planned_schedule(m, vp)
         planned_end = plan[-1][3]
         delays.append(s["landed_t"] - planned_end)
-        durations.append(s["landed_t"] - s["takeoff_t"])
     flight_h = sum(durations) / 3600.0 if durations else 0.0
     los_en = [e for e in result.los_events if not e["terminal"]]
     los_term = [e for e in result.los_events if e["terminal"]]
-    boxes = {m.id: mission_intents(m, vp, ip) for m in result.missions}
+    boxes = {m.id: mission_intents(m, vp, ip) for m in result.missions if m.cooperative}
     intents = {k: [b.as_int() for b in v] for k, v in boxes.items()}
     en_route = {k: [b.as_int() for b in v if b.phase == "en_route"] for k, v in boxes.items()}
     sc = strategic_conflicts(en_route, int(round(h_m * 1000)), int(round(v_m * 1000)), separated)
@@ -83,6 +87,8 @@ def summarise(result, vp: VehicleParams = VehicleParams(), ip: IntentParams = In
         "flight_hours": round(flight_h, 3),
         "delay_s_vs_plan": {"median": _q(delays, 50), "p95": _q(delays, 95), "max": _q(delays, 100)},
         "los_events": {"en_route": len(los_en), "terminal": len(los_term),
+                       "en_route_intruder": sum(1 for e in los_en if e.get("intruder")),
+                       "terminal_intruder": sum(1 for e in los_term if e.get("intruder")),
                        "en_route_per_flight_hour": round(len(los_en) / flight_h, 3) if flight_h else None,
                        "min_dist_m": round(min((e["min_dist_m"] for e in result.los_events), default=math.inf), 2)},
         "intrusions": {k: len(v) for k, v in result.intrusions.items()},

@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from swarm_sim.intents import IntentParams, mission_intents  # noqa: E402
 from swarm_sim.metrics import summarise  # noqa: E402
-from swarm_sim.missions import RoutingParams, generate_missions  # noqa: E402
+from swarm_sim.missions import RoutingParams, generate_intruders, generate_missions  # noqa: E402
 from swarm_sim.orca import OrcaParams, OrcaPolicy  # noqa: E402
 from swarm_sim.scheduler import FcfsScheduler, SchedulerParams  # noqa: E402
 from swarm_sim.osm import Airspace  # noqa: E402
@@ -59,6 +59,7 @@ if pname == "orca":
 else:
     policy = SeparationPolicy()
 rates = {k: v * args.rate_scale for k, v in cfg["demand_per_hour"].items()}
+intruder_rate = rates.pop("intruder", 0.0)          # non-cooperative: not scheduled, no Remote ID
 missions = generate_missions(air, rates, cfg["duration_s"], seed, rp)
 sname = args.scheduler or cfg.get("scheduler", "none")
 sched_report = None
@@ -69,11 +70,15 @@ if sname == "fcfs":
         chk = VerifiedChecker()
     spar = SchedulerParams(**({"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m} | (cfg.get("scheduler_params") or {})))
     missions, sched_report = FcfsScheduler(air, vp, ip, rp, spar, chk).schedule(missions)
+for m in generate_intruders(air, intruder_rate, cfg["duration_s"], seed, rp):
+    m.id = len(missions)                            # appended after scheduling: they never file
+    missions.append(m)
 res = run(air, missions, vp, sp, policy)
 met = summarise(res, vp, ip, sp.h_sep_m, sp.v_sep_m)
 if sched_report is not None:
     met["schedule"] = {k: v for k, v in sched_report.items() if k != "decisions"}
-met |= {"world": air.name, "seed": seed, "rate_scale": args.rate_scale, "rates_per_h": rates,
+met |= {"world": air.name, "seed": seed, "rate_scale": args.rate_scale,
+        "rates_per_h": rates | {"intruder": intruder_rate},
         "assumptions": {"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m, "terminal_radius_m": sp.terminal_radius_m}}
 
 tag = res.params["policy"] + ("-vis" if sensor is not None else "") + ("" if sname == "none" else f"-{sname}")
@@ -82,7 +87,7 @@ out.mkdir(parents=True, exist_ok=True)
 if sched_report is not None:
     (out / "schedule.json").write_text(json.dumps(sched_report, indent=1))
 (out / "missions.json").write_text(json.dumps([m.to_json() for m in missions]))
-intents = {m.id: mission_intents(m, vp, ip) for m in missions}
+intents = {m.id: mission_intents(m, vp, ip) for m in missions if m.cooperative}
 (out / "intents.json").write_text(json.dumps({
     "units": {"float": "m, s", "int": "mm, ms"},
     "missions": {str(k): {"float": [asdict(b) for b in v], "int": [b.as_int() for b in v],

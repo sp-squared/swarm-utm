@@ -1,4 +1,5 @@
 """Vision sensor model (swarm_sim/sensing.py): recall-by-range bins, latency, tracker, ORCA integration."""
+import dataclasses
 import math
 import sys
 from pathlib import Path
@@ -62,10 +63,11 @@ def test_latency_quantile_passes_through_measured_percentiles():
 
 # ------------------------------------------------------------------ perception
 def test_fov_and_range_gate_detection():
-    """Observer flying +x: a target ahead is tracked, one behind and one out of range are not."""
+    """Forward 30 deg camera on an observer flying +x: a target ahead is tracked, one behind and
+    one out of range are not."""
     fleet = _fleet([(0, 0, 60), (50, 0, 60), (-50, 0, 60), (0, 300, 60)],
                    [(10, 0, 0), (0, 0, 0), (0, 0, 0), (0, 0, 0)])
-    s = VisionSensor(PERFECT)
+    s = VisionSensor(dataclasses.replace(PERFECT, coverage_deg=30.0))
     _run_sensor(s, fleet, 1.0)
     seen = {j for j, _, _ in s.neighbours(0)}
     assert 1 in seen and 2 not in seen and 3 not in seen
@@ -137,11 +139,11 @@ def test_same_seed_reproduces():
 
 # ------------------------------------------------------------------ ORCA integration
 def test_orca_with_vision_separates_head_on():
-    """Head-on pair at cruise; the camera (perfect recall, 0.1 s latency) still separates them."""
+    """Head-on pair at cruise, camera-only world (no Remote ID); the sensor still separates them."""
     vp = VehicleParams()
     fleet = _fleet([(-300.0, 0.0, 60.0), (300.0, 0.0, 60.0)])
     goals = [(300.0, 0.0, 60.0), (-300.0, 0.0, 60.0)]
-    pol = OrcaPolicy(OrcaParams(), 0.1, sensor=VisionSensor(PERFECT))
+    pol = OrcaPolicy(OrcaParams(broadcast_rid=False), 0.1, sensor=VisionSensor(PERFECT))
     ids = np.arange(2)
     dmin = np.inf
     for _ in range(900):

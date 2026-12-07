@@ -9,9 +9,13 @@ latency. `VisionSensor` replaces that with a camera + detector + tracker model:
   (default: the measured mean rate of the chosen benchmark row, ~15 FPS for yolo26n —
   the only model that is anywhere near real time on the Orin Nano). Cameras are
   staggered, not synchronised.
-* **Field of view.** The camera looks along the vehicle's horizontal velocity (last
-  heading while hovering), with horizontal half-angle `hfov_deg / 2`. There is no
-  vertical FOV check: cruise layers separate traffic vertically anyway.
+* **Field of view.** `coverage_deg` is the horizontal coverage of the camera system: 360 (the
+  default) models a multi-camera DAA array with no blind bearing; a smaller value models a single
+  forward-looking camera pointed along the vehicle's horizontal velocity (last heading while
+  hovering) — beware: a hard sideways dodge then turns the camera away from the threat, a real
+  failure mode of body-fixed cameras. `hfov_deg` is the per-camera optics and sets the pixel
+  density, i.e. how apparent size maps to range (below). There is no vertical FOV check: cruise
+  layers separate traffic vertically anyway.
 * **Detection probability vs range.** Apparent target size in pixels,
   `(f_px * target_size_m / range)` with `f_px = (ref_px / 2) / tan(hfov / 2)`, is binned
   exactly like the benchmark's recall table (<16^2, 16-32^2, 32-64^2, 64-128^2, >=128^2
@@ -81,7 +85,9 @@ class VisionParams:
     model: str = "yolo26n"
     precision: str = "int8"        # yolo26n INT8: same latency as FP32, thermally stable sustained
     ref_px: int = 640              # bench recall bins are apparent pixels at this image width
-    hfov_deg: float = 30.0         # camera horizontal FOV; 30 deg puts the 16 px bin edge at ~34 m
+    hfov_deg: float = 30.0         # per-camera optics; 30 deg puts the 16 px bin edge at ~34 m
+    coverage_deg: float = 360.0    # horizontal coverage: 360 = camera array, < 360 = forward cone
+                                   # pointed along the velocity
     target_size_m: float = 0.45    # characteristic drone size (diagonal), sets apparent px vs range
     frame_period_s: float = 0.0    # 0 -> 1 / measured FPS of the model+precision row
     confirm_frames: int = 2        # consecutive detections before a track is reported
@@ -109,7 +115,7 @@ class VisionSensor:
         self._lat_l = np.array([0.75 * lat[0], lat[0], lat[1], lat[2], lat[3]]) / 1000.0
         self.period = p.frame_period_s or 1.0 / bench["fps"]
         self.f_px = (p.ref_px / 2.0) / math.tan(math.radians(p.hfov_deg / 2.0))
-        self.half_fov = math.radians(p.hfov_deg / 2.0)
+        self.half_cov = math.radians(min(p.coverage_deg, 360.0) / 2.0)
         self.rng = np.random.default_rng(p.seed)
         self.n = 0
         self.next_frame = np.zeros(0)
@@ -153,8 +159,10 @@ class VisionSensor:
         if len(others):
             rel = fleet.pos[others, :2] - fleet.pos[i, :2]
             r = np.hypot(rel[:, 0], rel[:, 1])
-            ang = (np.arctan2(rel[:, 1], rel[:, 0]) - self.heading[i] + np.pi) % (2 * np.pi) - np.pi
-            vis = (r > 1e-6) & (r <= p.max_range_m) & (np.abs(ang) <= self.half_fov)
+            vis = (r > 1e-6) & (r <= p.max_range_m)
+            if p.coverage_deg < 360.0:
+                ang = (np.arctan2(rel[:, 1], rel[:, 0]) - self.heading[i] + np.pi) % (2 * np.pi) - np.pi
+                vis &= np.abs(ang) <= self.half_cov
             area = (self.f_px * p.target_size_m / np.maximum(r, 1e-6)) ** 2
             prob = np.where(vis, self.recall[np.minimum(np.searchsorted(AREA_BINS, area), len(self.recall) - 1)], 0.0)
             draw = self.rng.random(len(others))
@@ -169,7 +177,7 @@ class VisionSensor:
                     detected.add(j)
                 self.stats["detections"] += len(hit)
         for _ in range(self.rng.poisson(p.false_positives_per_frame)):
-            bearing = self.heading[i] + self.rng.uniform(-self.half_fov, self.half_fov)
+            bearing = self.heading[i] + self.rng.uniform(-self.half_cov, self.half_cov)
             rr = self.rng.uniform(5.0, min(100.0, p.max_range_m))
             pos = fleet.pos[i] + np.array([rr * math.cos(bearing), rr * math.sin(bearing),
                                            self.rng.uniform(-5.0, 5.0)])
@@ -216,6 +224,8 @@ class VisionSensor:
     # ------------------------------------------------------------------ what the policy sees
     def neighbours(self, i: int) -> list[tuple[int, np.ndarray, np.ndarray]]:
         """Confirmed tracks of vehicle i: (target index, perceived position, perceived velocity)."""
+        if i >= self.n:
+            return []
         return [(j, tr["pos"], tr["vel"]) for j, tr in self.tracks[i].items()
                 if tr["confirmed"] and tr["pos"] is not None]
 
