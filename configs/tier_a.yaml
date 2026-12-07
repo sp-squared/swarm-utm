@@ -32,6 +32,11 @@ orca:                            # swarm_sim.orca.OrcaParams (h_sep_m, v_sep_m, 
   corridor_m: 15                 # max cross-track offset; intent lateral buffer is 20 m
   corridor_gain: 0.5
   stall_s: 10                    # right of way after 10 s blocked (see swarm_sim/orca.py)
+sensing: null                    # null: perfect broadcast | vision: camera model (docs/results_detect.md)
+# sensing:                       # swarm_sim.sensing.VisionParams; enables --sensing vision by default
+#   model: yolo26n
+#   precision: int8
+#   hfov_deg: 30                 # camera horizontal FOV; narrower sees farther (16 px bin edge ~34 m)
 scheduler: none                  # none | fcfs  (or --scheduler on the command line)
 scheduler_params:                # swarm_sim.scheduler.SchedulerParams (h_sep_m / v_sep_m default to sim's)
   delay_step_s: 10

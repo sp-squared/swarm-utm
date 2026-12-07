@@ -1,9 +1,10 @@
 # Detection benchmark (detectbench/)
 
-The simulation assumes perfect neighbour broadcast (Remote ID / ADS-B-like). A real detect-and-avoid
-loop needs a vision detector, and choosing one needs honest numbers. This benchmark measures
-**YOLO26n, YOLO26s and RF-DETR Nano**, each at **FP32 and INT8**, on a **Jetson Orin Nano** — the
-class of device a drone-detection safety loop would actually run on.
+The simulation's default neighbour model is perfect broadcast (Remote ID / ADS-B-like); the camera
+alternative (`swarm_sim/sensing.py`, `--sensing vision`) is parameterised by the numbers below. A
+real detect-and-avoid loop needs a vision detector, and choosing one needs honest numbers. This
+benchmark measures **YOLO26n, YOLO26s and RF-DETR Nano**, each at **FP32 and INT8**, on a
+**Jetson Orin Nano** — the class of device a drone-detection safety loop would actually run on.
 
 What it reports (per model × precision):
 

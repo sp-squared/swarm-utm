@@ -39,7 +39,12 @@ Choices for UTM traffic (all in `OrcaParams`):
   zone within `guard_s`, the route velocity (which is clearance-checked) is used instead.
 
 Neighbour state comes from the fleet, i.e. perfect broadcast (Remote ID / ADS-B-like) with no
-latency or noise. That is an idealisation to relax later.
+latency or noise. Pass `sensor=VisionSensor(...)` (swarm_sim.sensing) to replace broadcast with the
+camera model parameterised by the Jetson detection benchmark (docs/results_detect.md): range- and
+FOV-limited detections at the measured frame rate and latency, tracker confirmation and coast.
+A vision-detected target carries no Remote ID priority and no observable stall state, so it splits
+the avoidance 50/50 and never receives right of way. `sense_m` bounds the broadcast model only;
+vision range and FOV are the sensor's parameters.
 """
 from __future__ import annotations
 
@@ -205,9 +210,10 @@ def halfplane_max(n: np.ndarray, c: float) -> Line:
 class OrcaPolicy:
     name = "orca"
 
-    def __init__(self, params: OrcaParams = OrcaParams(), dt: float = 0.1):
+    def __init__(self, params: OrcaParams = OrcaParams(), dt: float = 0.1, sensor=None):
         self.p = params
         self.dt = dt
+        self.sensor = sensor          # None: perfect broadcast; VisionSensor: camera perception
         self.stats = {"agent_steps": 0, "constrained": 0, "infeasible": 0, "corridor_active": 0, "corridor_clip": 0,
                       "guard_fallback": 0,
                       "stalled_agent_steps": 0, "right_of_way_pairs": 0}
@@ -260,7 +266,9 @@ class OrcaPolicy:
         ctrl = ids[sel]
         if len(ctrl) == 0:
             return out
-        tree = cKDTree(pos[ctrl, :2])
+        if self.sensor is not None:
+            self.sensor.update(fleet, fleet.t)
+        tree = None if self.sensor is not None else cKDTree(pos[ctrl, :2])
         k_of = {int(i): k for k, i in enumerate(ids)}
         prio = ctx.get("priority")
         leg_a, leg_b = ctx.get("leg_a"), ctx.get("leg_b")
@@ -272,26 +280,46 @@ class OrcaPolicy:
             self.stats["agent_steps"] += 1
             pi, vi = pos[i, :2], vel[i, :2]
             soft = []
-            nb = tree.query_ball_point(pi, p.sense_m)
-            cands = []
-            for b in nb:
-                if b == a:
-                    continue
-                j = ctrl[b]
-                dz = pos[j, 2] - pos[i, 2]
-                dvz = vel[j, 2] - vel[i, 2]
-                closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
-                if abs(dz) - closing >= p.v_sep_m + p.v_margin_m:
-                    continue
-                cands.append((float(np.sum((pos[j, :2] - pi) ** 2)), int(j)))
-            for _, j in sorted(cands)[:p.max_neighbours]:
-                pa, pb = (prio[k], prio[k_of[j]]) if prio is not None else (0, 0)
-                share = self._share(int(i), j, pa, pb, stalled)
-                if stalled[i] or stalled[j]:
-                    self.stats["right_of_way_pairs"] += 1
-                    if share == 0.0:
-                        continue          # right of way: proceed; j takes the whole avoidance
-                soft.append(orca_line(pi, vi, pos[j, :2], vel[j, :2], r, p.tau_s, self.dt, share))
+            if self.sensor is not None:
+                cands = []
+                for j, pj, vj in self.sensor.neighbours(int(i)):
+                    if pj[2] < p.min_alt_m:             # same target exclusion as broadcast:
+                        continue                        # terminal ops belong to hub sequencing
+                    if hubs is not None and len(hubs) and \
+                            np.min(np.hypot(pj[0] - hubs[:, 0], pj[1] - hubs[:, 1])) < p.terminal_radius_m:
+                        continue
+                    dz = pj[2] - pos[i, 2]
+                    dvz = vj[2] - vel[i, 2]
+                    closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
+                    if abs(dz) - closing >= p.v_sep_m + p.v_margin_m:
+                        continue
+                    cands.append((float(np.sum((pj[:2] - pi) ** 2)), j, pj, vj))
+                for _, j, pj, vj in sorted(cands)[:p.max_neighbours]:
+                    if stalled[i]:                      # right of way; a camera cannot see stalls
+                        self.stats["right_of_way_pairs"] += 1
+                        continue
+                    soft.append(orca_line(pi, vi, pj[:2], vj[:2], r, p.tau_s, self.dt, 0.5))
+            else:
+                nb = tree.query_ball_point(pi, p.sense_m)
+                cands = []
+                for b in nb:
+                    if b == a:
+                        continue
+                    j = ctrl[b]
+                    dz = pos[j, 2] - pos[i, 2]
+                    dvz = vel[j, 2] - vel[i, 2]
+                    closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
+                    if abs(dz) - closing >= p.v_sep_m + p.v_margin_m:
+                        continue
+                    cands.append((float(np.sum((pos[j, :2] - pi) ** 2)), int(j)))
+                for _, j in sorted(cands)[:p.max_neighbours]:
+                    pa, pb = (prio[k], prio[k_of[j]]) if prio is not None else (0, 0)
+                    share = self._share(int(i), j, pa, pb, stalled)
+                    if stalled[i] or stalled[j]:
+                        self.stats["right_of_way_pairs"] += 1
+                        if share == 0.0:
+                            continue          # right of way: proceed; j takes the whole avoidance
+                    soft.append(orca_line(pi, vi, pos[j, :2], vel[j, :2], r, p.tau_s, self.dt, share))
             hard = []
             clip = None                                            # (offset vector, offset) around a point
             if leg_a is not None:
@@ -346,4 +374,7 @@ class OrcaPolicy:
         return vr * r_hat + s * vt
 
     def info(self) -> dict:
-        return {"params": asdict(self.p), "stats": dict(self.stats)}
+        d = {"params": asdict(self.p), "stats": dict(self.stats)}
+        if self.sensor is not None:
+            d["sensor"] = self.sensor.info()
+        return d

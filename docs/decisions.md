@@ -221,7 +221,22 @@ slack on the rest of the plan) added 2-8 % throughput at x5 in a one-seed trial 
 without a reservation when none exists within the ground-delay limit (`reserve_fallback`) is kept as an
 option, not the default: it recovers throughput but brings back flights that can go contingent.
 
-## Milestone 6: Gazebo and visualization
+## Vision sensing (from the detection benchmark)
+
+**S50. The camera model is parameterised by measured numbers, not fitted ones.**
+`swarm_sim/sensing.py` turns `docs/results_detect.md` into a neighbour model for ORCA
+(`--sensing vision`): frame rate and end-to-end latency come from the measured yolo26n row
+(default INT8 — same latency as FP32, thermally stable over 10 min), per-frame detection
+probability is the measured zero-shot recall binned by apparent target size (pixel area, mapped
+to range through a 640 px reference camera of configurable FOV), and tracks follow a
+ByteTrack-style confirm/coast. A camera cannot read Remote ID, so vision targets get no priority
+and no stall state: 50/50 ORCA share, never right of way. The low-altitude and terminal-area
+target exclusions match the broadcast model, so hub sequencing (milestone 5) is unaffected.
+The broadcast default is unchanged and reproduces earlier milestones bit for bit. First seed-1
+x1 comparison: 4 en-route LoS with vision vs 1 with broadcast — the cost of ~15 FPS, 65-120 ms
+pipeline latency, and zero-shot recall at range. Fine-tuned checkpoints (the benchmark's planned
+follow-up) raise the recall numbers and close some of that gap. The twin's prediction rollouts
+fork the fleet but not the sensor state, so vision sensing is Tier A only for now.
 
 **S45. Gazebo Harmonic on Ubuntu 24.04 for Tier B, not Jetty.** PX4 v1.16.2's `px4-rc.gzsim` requires gz-sim >= 8
 and its `Tools/setup/ubuntu.sh` installs gz-harmonic on 24.04; its gz bridge builds against gz-transport 13 or 14.

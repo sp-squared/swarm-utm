@@ -179,6 +179,11 @@ class VisionSensor:
             detected.add(self._ghost)
             self.stats["false_positives"] += 1
         tr = self.tracks[i]
+        for j in detected:
+            if j not in tr:
+                r0 = float(np.linalg.norm(fleet.pos[j, :2] - fleet.pos[i, :2])) if j >= 0 else 0.0
+                tr[j] = {"hits": 0, "misses": 0, "confirmed": False,
+                         "pos": None, "vel": np.zeros(3), "meas_t": -np.inf, "first_r": r0}
         for j in list(tr):
             if j in detected:
                 tr[j]["hits"] += 1
@@ -192,11 +197,6 @@ class VisionSensor:
                 if tr[j]["misses"] > p.coast_frames:
                     del tr[j]
                     self.stats["tracks_dropped"] += 1
-        for j in detected:
-            if j not in tr:
-                r0 = float(np.linalg.norm(fleet.pos[j, :2] - fleet.pos[i, :2])) if j >= 0 else 0.0
-                tr[j] = {"hits": 0, "misses": 0, "confirmed": False,
-                         "pos": None, "vel": np.zeros(3), "meas_t": -np.inf, "first_r": r0}
 
     def _deliver(self, t: float):
         for i in range(self.n):

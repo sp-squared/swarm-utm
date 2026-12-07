@@ -23,6 +23,7 @@ from swarm_sim.orca import OrcaParams, OrcaPolicy  # noqa: E402
 from swarm_sim.scheduler import FcfsScheduler, SchedulerParams  # noqa: E402
 from swarm_sim.osm import Airspace  # noqa: E402
 from swarm_sim.plot import plot_traffic  # noqa: E402
+from swarm_sim.sensing import VisionParams, VisionSensor  # noqa: E402
 from swarm_sim.sim import SeparationPolicy, SimParams, run  # noqa: E402
 from swarm_sim.vehicle import VehicleParams  # noqa: E402
 
@@ -32,6 +33,7 @@ ap.add_argument("--config", type=Path, default=ROOT / "configs/tier_a.yaml")
 ap.add_argument("--seed", type=int)
 ap.add_argument("--rate-scale", type=float, default=1.0, help="multiply all demand rates (stress tests)")
 ap.add_argument("--policy", choices=["none", "orca"], help="overrides the config's policy")
+ap.add_argument("--sensing", choices=["broadcast", "vision"], help="overrides the config's sensing")
 ap.add_argument("--scheduler", choices=["none", "fcfs"], help="overrides the config's scheduler")
 ap.add_argument("--verified-search", action="store_true",
                 help="scheduler uses the Lean-verified C checker for its search (needs runtime/build)")
@@ -46,8 +48,14 @@ rp = RoutingParams(**cfg.get("routing") or {})
 ip = IntentParams(**cfg.get("intent") or {})
 sp = SimParams(duration_s=cfg["duration_s"], **cfg.get("sim") or {})
 pname = args.policy or cfg.get("policy", "none")
+sense_cfg = cfg.get("sensing")
+if args.sensing == "vision" and sense_cfg is None:
+    sense_cfg = {}
+elif args.sensing == "broadcast":
+    sense_cfg = None
+sensor = VisionSensor(VisionParams(**sense_cfg)) if sense_cfg is not None else None
 if pname == "orca":
-    policy = OrcaPolicy(OrcaParams(**({"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m, "terminal_radius_m": sp.terminal_radius_m} | (cfg.get("orca") or {}))), sp.dt)
+    policy = OrcaPolicy(OrcaParams(**({"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m, "terminal_radius_m": sp.terminal_radius_m} | (cfg.get("orca") or {}))), sp.dt, sensor=sensor)
 else:
     policy = SeparationPolicy()
 rates = {k: v * args.rate_scale for k, v in cfg["demand_per_hour"].items()}
@@ -68,7 +76,7 @@ if sched_report is not None:
 met |= {"world": air.name, "seed": seed, "rate_scale": args.rate_scale, "rates_per_h": rates,
         "assumptions": {"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m, "terminal_radius_m": sp.terminal_radius_m}}
 
-tag = res.params["policy"] + ("" if sname == "none" else f"-{sname}")
+tag = res.params["policy"] + ("-vis" if sensor is not None else "") + ("" if sname == "none" else f"-{sname}")
 out = args.out / f"{air.name}_{tag}_s{seed}_x{args.rate_scale:g}"
 out.mkdir(parents=True, exist_ok=True)
 if sched_report is not None:

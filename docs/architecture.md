@@ -72,7 +72,13 @@ configs/tier_a.yaml + hubs ─► missions ─► routes (cruise layers, clearan
 15 m and outside a hub's 40 m terminal area solves, on its own, a small linear program: stay closest
 to the route velocity while keeping every neighbour (perfect broadcast within 250 m, at most 12)
 outside a 35 m horizontal radius over a 10 s horizon. A neighbour counts only if it is, or will be
-within 10 s, vertically closer than 13 m. Extra rules for UTM traffic:
+within 10 s, vertically closer than 13 m. With `sensing` set (or `--sensing vision`), broadcast is
+replaced by the camera model of `swarm_sim/sensing.py`, parameterised by the Jetson detection
+benchmark (`docs/results_detect.md`): per-vehicle frames at the measured rate (~15 FPS for yolo26n),
+detection probability from the recall-by-target-size bins, pipeline latency sampled from the
+measured percentiles, ByteTrack-style confirmation and coast. A vision target has no Remote ID
+priority or stall state (50/50 share, never right of way); the same low-altitude and terminal-area
+target exclusions apply as for broadcast. Extra rules for UTM traffic:
 
 | Rule | Why |
 |---|---|
