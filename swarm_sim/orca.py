@@ -85,6 +85,12 @@ class OrcaParams:
                                   # True = camera adds only non-cooperative targets; False =
                                   # camera-only world, even cooperative traffic is vision-tracked.
                                   # Meaningless without a sensor (broadcast is all there is).
+    descend_inhibit: bool = False # hold altitude rather than descend into a perceived conflict
+                                  # (horizontal ORCA cannot protect a descending vehicle: the
+                                  # vertical profile is fixed and the corridor caps the dodge)
+    descend_min_m: float = 3.0    # a leg must drop at least this much to count as a descent
+    descend_margin_s: float = 10.0  # threat lookahead beyond the descent time
+    inhibit_max_s: float = 120.0  # then descend anyway (bounded hold, like the hub's land-anyway)
 
 
 @dataclass
@@ -225,10 +231,12 @@ class OrcaPolicy:
         self.sensor = sensor          # None: perfect broadcast; VisionSensor: camera perception
         self.stats = {"agent_steps": 0, "constrained": 0, "infeasible": 0, "corridor_active": 0, "corridor_clip": 0,
                       "guard_fallback": 0,
-                      "stalled_agent_steps": 0, "right_of_way_pairs": 0}
+                      "stalled_agent_steps": 0, "right_of_way_pairs": 0,
+                      "descent_inhibited": 0, "descent_forced": 0, "descent_transit": 0}
         self.stall_t = None        # per vehicle: seconds without progress
         self.best_d = None         # per vehicle: closest distance to the current target so far
         self.target = None
+        self.inhibit_t = None      # per vehicle: seconds the current descent has been held
 
     def _share(self, i, j, pr_i, pr_j, stalled) -> float:
         """Fraction of the avoidance taken by i against j; share(i,j) + share(j,i) == 1."""
@@ -254,6 +262,7 @@ class OrcaPolicy:
         n = len(pos)
         if self.stall_t is None or len(self.stall_t) != n:
             self.stall_t, self.best_d, self.target = np.zeros(n), np.full(n, np.inf), np.full((n, 3), np.nan)
+            self.inhibit_t = np.zeros(n)
         want = np.linalg.norm(out[:, :2], axis=1) > p.stall_want_ms
         tgt = ctx.get("leg_b")
         if tgt is not None:
@@ -292,6 +301,7 @@ class OrcaPolicy:
             self.stats["agent_steps"] += 1
             pi, vi = pos[i, :2], vel[i, :2]
             soft = []
+            perceived = []                              # everything this vehicle can see, pre-gate
             if self.sensor is not None:
                 cands = []
                 if p.broadcast_rid:                     # cooperative targets arrive via Remote ID
@@ -299,6 +309,7 @@ class OrcaPolicy:
                         if b == a:
                             continue
                         j = ctrl[b]
+                        perceived.append((pos[j], vel[j]))
                         dz = pos[j, 2] - pos[i, 2]
                         dvz = vel[j, 2] - vel[i, 2]
                         closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
@@ -313,6 +324,7 @@ class OrcaPolicy:
                     if hubs is not None and len(hubs) and \
                             np.min(np.hypot(pj[0] - hubs[:, 0], pj[1] - hubs[:, 1])) < p.terminal_radius_m:
                         continue
+                    perceived.append((pj, vj))
                     dz = pj[2] - pos[i, 2]
                     dvz = vj[2] - vel[i, 2]
                     closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
@@ -343,6 +355,7 @@ class OrcaPolicy:
                     if b == a:
                         continue
                     j = ctrl[b]
+                    perceived.append((pos[j], vel[j]))
                     dz = pos[j, 2] - pos[i, 2]
                     dvz = vel[j, 2] - vel[i, 2]
                     closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
@@ -377,19 +390,73 @@ class OrcaPolicy:
                 if hard:
                     v2, _ = solve(hard, [], vmax, out[k, :2])
                     out[k, :2] = self._clip(v2, clip)
-                continue
-            self.stats["constrained"] += 1
-            v2, ok = solve(hard, soft, vmax, out[k, :2])
-            if not ok:
-                self.stats["infeasible"] += 1
-            v2 = self._clip(v2, clip)
-            if air is not None:
-                q = pos[i] + np.array([v2[0], v2[1], out[k, 2]]) * p.guard_s
-                if air.inside_building(*q) or air.in_no_fly(*q):
-                    self.stats["guard_fallback"] += 1
-                    continue
-            out[k, :2] = v2
+            else:
+                self.stats["constrained"] += 1
+                v2, ok = solve(hard, soft, vmax, out[k, :2])
+                if not ok:
+                    self.stats["infeasible"] += 1
+                v2 = self._clip(v2, clip)
+                if air is not None:
+                    q = pos[i] + np.array([v2[0], v2[1], out[k, 2]]) * p.guard_s
+                    if air.inside_building(*q) or air.in_no_fly(*q):
+                        self.stats["guard_fallback"] += 1
+                        continue
+                out[k, :2] = v2
+            self._inhibit_descent(fleet, i, k, out, None if leg_b is None else leg_b[k], perceived)
         return out
+
+    def _inhibit_descent(self, fleet, i, k, out, B, perceived):
+        """Descend-only-when-clear: on a descending leg, hold altitude while any perceived threat
+        (Remote ID truth or camera track) is predicted to conflict with the descent column over
+        the descent time plus `descend_margin_s`. A conflict is a threat inside h_sep + h_margin
+        of the leg segment horizontally while within v_sep + v_margin of the vehicle's planned
+        altitude band. The hold is bounded: after `inhibit_max_s` the vehicle descends anyway
+        (counted as descent_forced), the same trade as the hub sequencer's land-anyway rule. If
+        the vehicle is already inside the threat's vertical band when the conflict appears (e.g.
+        a late camera detection), holding would park it in loss of separation, so it transits
+        instead (counted as descent_transit) and ORCA dodges horizontally."""
+        p = self.p
+        pi = fleet.pos[i]
+        if (not p.descend_inhibit or B is None or out[k, 2] >= -1e-6
+                or B[2] >= pi[2] - p.descend_min_m):
+            self.inhibit_t[i] = 0.0
+            return
+        z0, zb = pi[2], float(B[2])
+        vd = max(fleet.p.v_down_max, 0.1)
+        horizon = (z0 - zb) / vd + p.descend_margin_s
+        r = p.h_sep_m + p.h_margin_m
+        vg = p.v_sep_m + p.v_margin_m
+        seg = np.asarray(B[:2]) - pi[:2]
+        L2 = float(seg @ seg)
+        conflict = None
+        for pj, vj in perceived:
+            tau = 0.0
+            while tau <= horizon:
+                q = pj[:2] + vj[:2] * tau
+                u = 0.0 if L2 < 1e-6 else min(1.0, max(0.0, float((q - pi[:2]) @ seg) / L2))
+                if float(np.hypot(*(q - (pi[:2] + u * seg)))) < r:
+                    zv = max(zb, z0 - vd * tau)
+                    if abs(zv - (pj[2] + vj[2] * tau)) < vg:
+                        conflict = float(pj[2])
+                        break
+                tau += 1.0
+            if conflict is not None:
+                break
+        if conflict is None:
+            self.inhibit_t[i] = 0.0
+            return
+        if abs(z0 - conflict) < vg:
+            # already inside the threat's vertical band: holding would park the vehicle in loss
+            # of separation; transit minimises exposure instead (ORCA dodges horizontally)
+            self.stats["descent_transit"] += 1
+            self.inhibit_t[i] = 0.0
+            return
+        if self.inhibit_t[i] >= p.inhibit_max_s:
+            self.stats["descent_forced"] += 1
+            return
+        out[k, 2] = max(out[k, 2], 0.0)
+        self.inhibit_t[i] += self.dt
+        self.stats["descent_inhibited"] += 1
 
     def _clip(self, v, clip):
         """Limit the tangential velocity around a point so the predicted offset does not grow past

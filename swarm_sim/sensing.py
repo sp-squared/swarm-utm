@@ -159,7 +159,7 @@ class VisionSensor:
         if len(others):
             rel = fleet.pos[others, :2] - fleet.pos[i, :2]
             r = np.hypot(rel[:, 0], rel[:, 1])
-            vis = (r > 1e-6) & (r <= p.max_range_m)
+            vis = r <= p.max_range_m                   # r == 0: threat directly above/below
             if p.coverage_deg < 360.0:
                 ang = (np.arctan2(rel[:, 1], rel[:, 0]) - self.heading[i] + np.pi) % (2 * np.pi) - np.pi
                 vis &= np.abs(ang) <= self.half_cov

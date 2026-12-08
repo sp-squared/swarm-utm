@@ -110,6 +110,76 @@ def test_mixed_world_prefers_remote_id_for_cooperative_target():
     assert dmin >= 29.0                                   # perfect truth, like the broadcast baseline
 
 
+# ------------------------------------------------------------------ descent inhibit
+def _descend_scenario(params, steps=400, intruder_xy=(0.0, 0.0)):
+    """Vehicle 0 descends vertically from 55 m to a drop at 5 m; an intruder holds at 40 m,
+    `intruder_xy` offset from the column. Returns (fleet, policy, breached_before)."""
+    fleet = KinematicFleet(2, VehicleParams(),
+                           [(0.0, 0.0, 55.0), (intruder_xy[0], intruder_xy[1], 40.0)])
+    fleet.on[:] = True
+    pol = OrcaPolicy(params, 0.1, sensor=VisionSensor(PERFECT))
+    legs = {"leg_a": np.array([[0.0, 0.0, 55.0], [0.0, 0.0, 0.0]]),
+            "leg_b": np.array([[0.0, 0.0, 5.0], [0.0, 0.0, 0.0]]),
+            "priority": np.ones(2, int), "cooperative": np.array([True, False])}
+    breached_at = None
+    for step in range(steps):
+        t = step * 0.1
+        desired = np.array([[0.0, 0.0, -1.5], [0.0, 0.0, 0.0]])
+        fleet.command_velocity(np.arange(2), pol.adjust(fleet, np.arange(2), desired, legs))
+        fleet.step(0.1)
+        h = float(np.hypot(*(fleet.pos[0, :2] - fleet.pos[1, :2])))
+        v = abs(fleet.pos[0, 2] - fleet.pos[1, 2])
+        if breached_at is None and h < 30.0 and v < 10.0:
+            breached_at = t
+    return fleet, pol, breached_at
+
+
+def test_descent_inhibit_holds_then_forces():
+    """Threat parked in the descent column: the hold keeps vertical separation until the bounded
+    hold expires, then the vehicle descends anyway (and eventually breaches — a recorded,
+    deliberate trade)."""
+    p = OrcaParams(descend_inhibit=True, inhibit_max_s=8.0)
+    fleet, pol, breached_at = _descend_scenario(p, steps=250)
+    assert pol.stats["descent_inhibited"] > 0
+    assert pol.stats["descent_forced"] > 0
+    assert breached_at is None or breached_at > 7.0       # held clear while the hold lasted
+
+
+def test_descent_inhibit_off_breaches_immediately():
+    """Same geometry without the inhibit: the descent flies straight into the threat's altitude."""
+    _, pol, breached_at = _descend_scenario(OrcaParams(), steps=250)
+    assert pol.stats["descent_inhibited"] == 0
+    assert breached_at is not None and breached_at < 6.0
+
+
+def test_descent_transit_when_already_in_the_band():
+    """Threat parked 3 m below the current altitude: holding would park the vehicle in loss of
+    separation, so the policy transits (keeps descending) instead."""
+    p = OrcaParams(descend_inhibit=True, inhibit_max_s=8.0)
+    fleet = KinematicFleet(2, VehicleParams(), [(0.0, 0.0, 55.0), (0.0, 0.0, 52.0)])
+    fleet.on[:] = True
+    pol = OrcaPolicy(p, 0.1, sensor=VisionSensor(PERFECT))
+    legs = {"leg_a": np.array([[0.0, 0.0, 55.0], [0.0, 0.0, 0.0]]),
+            "leg_b": np.array([[0.0, 0.0, 5.0], [0.0, 0.0, 0.0]]),
+            "priority": np.ones(2, int), "cooperative": np.array([True, False])}
+    for _ in range(100):
+        desired = np.array([[0.0, 0.0, -1.5], [0.0, 0.0, 0.0]])
+        fleet.command_velocity(np.arange(2), pol.adjust(fleet, np.arange(2), desired, legs))
+        fleet.step(0.1)
+    assert pol.stats["descent_transit"] > 0
+    assert pol.stats["descent_inhibited"] == 0
+    assert fleet.pos[0, 2] < 55.0 - 5.0                  # it kept descending through the band
+
+
+def test_descent_inhibit_ignores_clear_corridor():
+    """Threat 100 m to the side: outside the conflict radius, so the descent proceeds."""
+    p = OrcaParams(descend_inhibit=True)
+    fleet, pol, breached_at = _descend_scenario(p, steps=250, intruder_xy=(100.0, 0.0))
+    assert pol.stats["descent_inhibited"] == 0
+    assert fleet.pos[0, 2] < 20.0                         # it did descend
+    assert breached_at is None
+
+
 # ------------------------------------------------------------------ end to end
 def test_intruder_run_tags_los_events(air):
     """An intruder parked across a delivery corridor causes an intruder-tagged LoS event."""

@@ -261,6 +261,28 @@ descent, where the vertical profile is fixed and the 15 m conformance corridor c
 dodge — horizontal ORCA cannot protect a descending vehicle. Camera DAA needs a
 descend-only-when-clear rule or a vertical dimension before it can help there; that is step 4.
 
+**S52. Descend-only-when-clear, with transit when it is too late.**
+`OrcaParams.descend_inhibit` (default false, so milestone runs reproduce) holds altitude on a
+descending leg while a perceived threat is predicted to conflict with the descent column
+(horizontally inside h_sep + h_margin of the leg, vertically inside v_sep + v_margin of the
+planned altitude band, over the descent time plus 10 s lookahead). The hold is bounded by
+`inhibit_max_s` (120 s), then the vehicle descends anyway (`descent_forced`), the hub sequencer's
+land-anyway trade. The first version made things *worse*: a late camera detection fires the hold
+after the vehicle has already entered the threat's vertical band, and freezing there prolongs the
+loss of separation that descending through would have ended sooner — in the mini_town sweep two
+events went from 6.4 m / 16.6 m minimum distance with broadcast to 6.0 / 7.1 with the naive hold.
+So the rule only holds when the vehicle is still outside the threat's band; inside it, it transits
+(`descent_transit`) and ORCA dodges horizontally. With that fix, vision + inhibit is never worse
+than broadcast on the seed-1 sweep and improves the two fixable events (16.6 -> 19.0 m, 17.0 ->
+19.9 m), but the five coop-intruder events still count as LoS: detection comes too late (zero-shot
+recall) or the threat already sits inside the cruise band, where holding is LoS too. The cost side:
+every hold and dodge is nonconformance by construction (rate 0.997 vs 1.0 broadcast), and the
+tuned-recall what-if *adds* an event by provoking a dodge into a third party — more avoidance is
+not fewer conflicts. Remaining fixes are the deferred vertical dimension (climb/descend to a clear
+altitude) and detection range, in that order of expected value.
+
+## Milestone 6: Gazebo and visualization
+
 **S45. Gazebo Harmonic on Ubuntu 24.04 for Tier B, not Jetty.** PX4 v1.16.2's `px4-rc.gzsim` requires gz-sim >= 8
 and its `Tools/setup/ubuntu.sh` installs gz-harmonic on 24.04; its gz bridge builds against gz-transport 13 or 14.
 So Tier B gets its own image (`gz`: 24.04 + Harmonic) and `px4gz` builds PX4 on top of it, copying only the Lean

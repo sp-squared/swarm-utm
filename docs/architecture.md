@@ -94,6 +94,7 @@ low-altitude and terminal-area target exclusions apply as for broadcast. Extra r
 | Right of way after 10 s without progress | breaks stand-offs between flights whose intents overlap (two emergency holds 18 m apart, three inspections of one building) |
 | Pass-through waypoints accept 5 m | ORCA can hold a vehicle 1–2 m off a waypoint indefinitely |
 | Building / no-fly guard (3 s look-ahead) | falls back to the clearance-checked route velocity |
+| Descend-only-when-clear (`descend_inhibit`, step 4) | horizontal ORCA cannot protect a descent (fixed vertical profile, 15 m corridor cap), so a vehicle holds altitude instead of descending into a perceived conflict; if already inside the threat's band when detected, it transits (holding would park it in LoS). Bounded hold (120 s), then it descends anyway |
 
 What ORCA cannot fix is overlapping intents: two flights planned into the same airspace at the same
 time. Those need the strategic scheduler (milestone 4).

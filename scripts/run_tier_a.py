@@ -81,7 +81,10 @@ met |= {"world": air.name, "seed": seed, "rate_scale": args.rate_scale,
         "rates_per_h": rates | {"intruder": intruder_rate},
         "assumptions": {"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m, "terminal_radius_m": sp.terminal_radius_m}}
 
-tag = res.params["policy"] + ("-vis" if sensor is not None else "") + ("" if sname == "none" else f"-{sname}")
+stag = (f"-vis-{sensor.p.model}-{sensor.p.precision}"
+        + ("-cust" if sensor.p.recall is not None or sensor.p.latency_ms is not None else "")) \
+    if sensor is not None else ""
+tag = res.params["policy"] + stag + ("" if sname == "none" else f"-{sname}")
 out = args.out / f"{air.name}_{tag}_s{seed}_x{args.rate_scale:g}"
 out.mkdir(parents=True, exist_ok=True)
 if sched_report is not None:

@@ -36,6 +36,9 @@ orca:                            # swarm_sim.orca.OrcaParams (h_sep_m, v_sep_m, 
   stall_s: 10                    # right of way after 10 s blocked (see swarm_sim/orca.py)
   broadcast_rid: true            # cooperative traffic shares state via Remote ID; false = camera-only
                                  # world (needs `sensing`), even cooperative targets are vision-tracked
+  descend_inhibit: false         # true for DAA runs: hold altitude rather than descend into a
+                                 # perceived conflict (horizontal ORCA cannot protect a descent);
+                                 # the hold is bounded by inhibit_max_s, then it descends anyway
 sensing: null                    # null: perfect broadcast | vision: camera model (docs/results_detect.md)
 # sensing:                       # swarm_sim.sensing.VisionParams; enables --sensing vision by default
 #   model: yolo26n
