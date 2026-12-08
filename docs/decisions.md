@@ -281,6 +281,18 @@ tuned-recall what-if *adds* an event by provoking a dodge into a third party —
 not fewer conflicts. Remaining fixes are the deferred vertical dimension (climb/descend to a clear
 altitude) and detection range, in that order of expected value.
 
+**S53. Statistics before conclusions: the sensing sweep.** `scripts/sweep_sensing.py` runs
+intruder rate x sensing variant x seeds (ORCA + descend_inhibit everywhere) and reports mean +- std
+per cell (`docs/results_sensing_sweep.md`). On seeds 1-5, mini_town x1: zero-shot vision cuts
+en-route coop-intruder LoS ~19 % at 120 intruders/h (3.2 -> 2.6 events, 1.00 -> 0.81 per flight
+hour, ~1.7 sigma) and never hurts cooperative traffic (identical metrics at 0 intruders/h), but a
+tuned-recall what-if (0.5-0.9 per size bin) does no better than broadcast and pays in delay (+0.4 s
+median), conformance (-0.01) and a dodge-induced secondary conflict. Conclusion: the residual
+coop-intruder events are geometry-bound (threat inside the cruise or descent vertical band), not
+detection-bound, so the next lever is the deferred vertical dimension, not detector fine-tuning.
+The confirmation count is a track-churn proxy (zero-shot ~8.8k vs tuned ~3.8k confirmations at
+120/h), not coverage.
+
 ## Milestone 6: Gazebo and visualization
 
 **S45. Gazebo Harmonic on Ubuntu 24.04 for Tier B, not Jetty.** PX4 v1.16.2's `px4-rc.gzsim` requires gz-sim >= 8
