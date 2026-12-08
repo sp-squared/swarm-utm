@@ -15,6 +15,7 @@ from __future__ import annotations
 import math
 import time
 from dataclasses import asdict, dataclass, field
+from typing import Any
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -129,15 +130,18 @@ class Simulation:
         self.state = np.array(["waiting"] * n, dtype=object)
         self.t_takeoff = np.full(n, np.nan)
         self.t_landed = np.full(n, np.nan)
-        self.wp_times = [[] for _ in range(n)]          # time each waypoint was reached (holds: when the hold ended)
+        self.wp_times: list[list[float]] = [[] for _ in range(n)]          # time each waypoint was reached (holds: when the hold ended)
         self.prio = np.array([m.priority for m in missions], int)
         self.coop = np.array([m.cooperative for m in missions], bool)
         self.hubs_xy = np.array([[h.x, h.y] for h in air.hubs]) if air.hubs else np.zeros((0, 2))
         self.log_every = max(1, round(1.0 / (sp.log_hz * sp.dt)))
         self.monitors, self.log = monitors, log
-        self.times, self.tracks = [], []
-        self.open_pairs, self.los = {}, []
-        self.bld_hits, self.nofly_hits = set(), set()
+        self.times: list[float] = []
+        self.tracks: list[Any] = []
+        self.open_pairs: dict[Any, Any] = {}
+        self.los: list[Any] = []
+        self.bld_hits: set[Any] = set()
+        self.nofly_hits: set[Any] = set()
         self.step_no = 0
         self.wall0 = time.time()
 

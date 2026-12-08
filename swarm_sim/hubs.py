@@ -137,6 +137,7 @@ class HubSequencer:
     def _geoms(self, m: Mission, pos, now: float):
         hub = self.hubs[m.hub]
         f = self.fix_index(m)
+        assert f is not None                  # the caller only asks about missions that have an approach fix
         fx, fy, fz = m.waypoints[f].x, m.waypoints[f].y, m.waypoints[f].z
         th0 = math.atan2(fy - hub.y, fx - hub.x)
         R = math.hypot(fx - hub.x, fy - hub.y)
@@ -238,7 +239,7 @@ class HubSequencer:
         max_hold = max(0.0, self.hp.max_hold_s - waited)
         # early attempts: short holds only. Final (at the fix): long holds, moving ground departures, hovering
         # first. Already holding at the fix: long holds and moving departures.
-        passes = [(0.0, min(self.hp.bump_after_s, max_hold), frozenset(), frozenset())]
+        passes: list[tuple] = [(0.0, min(self.hp.bump_after_s, max_hold), frozenset(), frozenset())]
         if final:
             passes += [(0.0, max_hold, bumpable, soft)]
             if not waiting and not reserved:
@@ -254,6 +255,7 @@ class HubSequencer:
                                                       m.pad, m.pad, tried[0]))
             return None
         f = self.fix_index(m)
+        assert f is not None
         w = m.waypoints[f]
         remaining = self.hp.max_hold_s - waited
         for H in [h for h in (remaining, 120.0, 60.0, 30.0, 15.0) if 10.0 <= h <= remaining]:
@@ -293,7 +295,7 @@ class HubSequencer:
                 last[x.vid] = x
         d = sorted(last.values(), key=lambda x: (x.t, x.vid))
         holds = [x.hold_s + x.pre_hold_s for x in d if x.status == "sequenced"]
-        by_hub = {}
+        by_hub: dict = {}
         for x in d:
             by_hub.setdefault(x.hub, 0)
             by_hub[x.hub] += 1

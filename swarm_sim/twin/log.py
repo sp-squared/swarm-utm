@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 
 class TwinLog:
@@ -18,13 +19,13 @@ class TwinLog:
         self.taps: list = []                      # callables(topic, t, msg): live consumers (swarm_sim/gz/live.py)
         try:
             from mcap.writer import CompressionType, Writer
-            self.f = open(self.path.with_suffix(".mcap"), "wb")
+            self.f: Any = open(self.path.with_suffix(".mcap"), "wb")
             try:
                 import zstandard  # noqa: F401
                 comp = CompressionType.ZSTD
             except ImportError:
                 comp = CompressionType.NONE
-            self.w = Writer(self.f, compression=comp)
+            self.w: Any = Writer(self.f, compression=comp)
             self.w.start(profile="", library="civilian-swarm-twin")
             self.schema = self.w.register_schema(name="json", encoding="jsonschema", data=b'{"type":"object"}')
             self.kind = "mcap"

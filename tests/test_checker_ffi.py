@@ -1,8 +1,10 @@
 """The compiled Lean checker (via C/ctypes) agrees with the Python reference, and is sound on random cases.
 
-Skipped when runtime/build/libutm_checker.so has not been built (`make -C runtime`).
+Skipped when runtime/build/libutm_checker.so has not been built (`make -C runtime`), unless
+REQUIRE_VERIFIED_CHECKER is set (CI's proofs job), where it fails instead.
 """
 import math
+import os
 import sys
 from pathlib import Path
 
@@ -18,6 +20,8 @@ from swarm_sim.intents import (inside_ref, separated_dev_ref, separated_hv_matri
 try:
     CHK = VerifiedChecker()
 except CheckerUnavailable as e:  # pragma: no cover
+    if os.environ.get("REQUIRE_VERIFIED_CHECKER"):      # CI's proofs job: a missing library is a failure, not a skip
+        raise
     pytest.skip(f"verified checker not built: {e}", allow_module_level=True)
 
 

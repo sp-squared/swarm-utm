@@ -34,7 +34,7 @@ def strategic_conflicts(intents_by_mission: dict, h_mm: int, v_mm: int, separate
 def conformance(result, intents_by_mission: dict, margin_mm: int = 0, inside=inside_ref) -> dict:
     """Fraction of logged airborne samples that lie inside some volume of their own mission's intent."""
     ok = tot = 0
-    worst = []
+    worst: list = []
     for i, m in enumerate(result.missions):
         if m.id not in intents_by_mission:
             continue                    # intruders file no intent
@@ -76,7 +76,7 @@ def summarise(result, vp: VehicleParams = VehicleParams(), ip: IntentParams = In
     sc = strategic_conflicts(en_route, int(round(h_m * 1000)), int(round(v_m * 1000)), separated)
     conf = conformance(result, intents, 0, inside)
     ground = [m.meta.get("ground_delay_s", 0.0) for m in result.missions]
-    by_kind = {}
+    by_kind: dict = {}
     for s in st:
         by_kind.setdefault(s["kind"], [0, 0])
         by_kind[s["kind"]][0] += 1

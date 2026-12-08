@@ -26,7 +26,8 @@ RUN pip3 install -r /tmp/req/requirements.txt
 
 WORKDIR /work
 ENV PYTHONPATH=/work
-CMD ["bash", "-c", "cd proofs && lake exe cache get && lake build && lake env lean UtmProofs/Axioms.lean && cd .. \
+CMD ["bash", "-c", "cd proofs && lake exe cache get && lake build && cd .. \
+     && bash scripts/check_axioms.sh \
      && make -C runtime test \
      && pytest -q tests/test_checker_ffi.py tests/test_scheduler.py::test_verified_search_matches_reference \
         tests/test_twin.py::test_verified_audit_of_twin_run"]

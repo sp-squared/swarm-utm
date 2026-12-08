@@ -59,8 +59,8 @@ class Decision:
     mission: int
     kind: str
     requested_t: float
-    scheduled_t: float
-    ground_delay_s: float
+    scheduled_t: float | None
+    ground_delay_s: float | None
     bump_out: int
     bump_back: int
     status: str                           # accepted | accepted_uncertified | rejected
@@ -280,6 +280,7 @@ class FcfsScheduler:
             if self._conflicts(cb, self.acc) == 0:
                 self.register(key, cb, arr)
                 return v, "replanned", d, cb
+        assert first is not None            # the loop above runs at least once
         v, d, cb = first
         self.register(key, cb)
         return v, "contingent", 0.0, cb

@@ -149,7 +149,8 @@ class PacedPlant:
 
     def __init__(self, plant: Plant, pace: float, sleep=time.sleep, clock=time.monotonic):
         self.plant, self.pace, self._sleep, self._clock = plant, float(pace), sleep, clock
-        self._w0 = self._t0 = None
+        self._w0: float | None = None
+        self._t0: float | None = None
 
     def __getattr__(self, name):
         return getattr(self.plant, name)
@@ -157,7 +158,7 @@ class PacedPlant:
     def advance(self) -> bool:
         alive = self.plant.advance()
         t = self.plant.now()
-        if self._w0 is None:
+        if self._w0 is None or self._t0 is None:
             self._w0, self._t0 = self._clock(), t
         ahead = (t - self._t0) / self.pace - (self._clock() - self._w0)
         if ahead > 0:

@@ -230,7 +230,8 @@ def world_mesh(air: Airspace) -> tuple[np.ndarray, np.ndarray]:
     """Buildings as one triangle mesh (walls + triangulated roofs): vertices (n, 3), triangles (m, 3)."""
     from shapely.geometry import Point, Polygon
     from shapely.ops import triangulate
-    verts, tris = [], []
+    verts: list = []
+    tris: list = []
     for b in air.buildings:
         poly = Polygon(b.polygon)
         if not poly.is_valid or poly.area < 1:

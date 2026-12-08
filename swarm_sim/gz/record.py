@@ -39,7 +39,7 @@ class Recorder:
         self.steps = max(1, round(1.0 / fps / step_size_s))
         self.timeout = timeout_s
         self.frames = 0
-        self._img = None
+        self._img: tuple[int, int, int, bytes] | None = None
         self._new = threading.Event()
         gz.control(pause=True)
         pos, rpy = pose
@@ -61,10 +61,14 @@ class Recorder:
         self.gz.control(multi_step=self.steps)
         if not self._new.wait(self.timeout):
             return False
-        w, h, step, data = self._img
+        img = self._img
+        stdin = self.ff.stdin
+        if img is None or stdin is None:
+            return False
+        w, h, step, data = img
         if (w, h) != (self.w, self.h):
             return False
-        self.ff.stdin.write(image_rgb(w, h, step, data))
+        stdin.write(image_rgb(w, h, step, data))
         self.frames += 1
         return True
 

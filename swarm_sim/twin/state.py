@@ -12,6 +12,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict, deque
 from dataclasses import dataclass, replace
+from typing import Any
 
 import numpy as np
 
@@ -83,8 +84,8 @@ class ConformanceMonitor:
         self.phase: dict[int, list] = {}
         self.ok: dict[int, bool] = {}
         self.since: dict[int, float] = {}
-        self.samples = defaultdict(lambda: [0, 0])          # vid -> [inside, total]
-        self.by_phase = defaultdict(lambda: [0, 0])          # phase of the box it should be in -> [inside, total]
+        self.samples: defaultdict[int, list[int]] = defaultdict(lambda: [0, 0])          # vid -> [inside, total]
+        self.by_phase: defaultdict[Any, list[int]] = defaultdict(lambda: [0, 0])          # phase of the box it should be in -> [inside, total]
 
     def set_intents(self, vid: int, boxes: list[Box4]):
         self.boxes[vid] = np.array([b.as_int() for b in boxes], np.int64).reshape(-1, 8)
@@ -160,8 +161,8 @@ class SpeedCalibrator:
         self.vp = vp
         self.min_samples = min_n or min_samples
         self.min_vehicles, self.fleet_window, self.tol = min_vehicles, fleet_window, tol
-        self.q = {k: defaultdict(lambda: deque(maxlen=50)) for k in ("h", "up", "dn")}
-        self.recent = {k: deque(maxlen=fleet_window) for k in ("h", "up", "dn")}
+        self.q: dict[str, defaultdict] = {k: defaultdict(lambda: deque(maxlen=50)) for k in ("h", "up", "dn")}
+        self.recent: dict[str, deque] = {k: deque(maxlen=fleet_window) for k in ("h", "up", "dn")}
         self.updates: list = []
 
     def _add(self, kind, vid, v):

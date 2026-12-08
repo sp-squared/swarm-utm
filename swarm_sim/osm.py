@@ -225,23 +225,31 @@ def _ring(coords) -> list | None:
     return [[round(x, 3), round(y, 3)] for x, y in ext]
 
 
+def _req(el: ET.Element, key: str) -> str:
+    """A required XML attribute (ElementTree's .get returns str | None)."""
+    v = el.get(key)
+    if v is None:
+        raise ValueError(f"<{el.tag}> is missing attribute {key!r}")
+    return v
+
+
 def read_osm(path: Path, origin: tuple[float, float] | None = None, name: str | None = None,
              hubs: list[dict] | None = None, ceiling_m: float = 120.0) -> Airspace:
     """Parse an .osm XML file into an Airspace in a local metric frame."""
     root = ET.parse(path).getroot()
     nodes = {}
     for n in root.iter("node"):
-        nodes[int(n.get("id"))] = (float(n.get("lat")), float(n.get("lon")))
+        nodes[int(_req(n, "id"))] = (float(_req(n, "lat")), float(_req(n, "lon")))
     ways = {}
     for w in root.iter("way"):
-        refs = [int(nd.get("ref")) for nd in w.iter("nd")]
-        tags = {t.get("k"): t.get("v") for t in w.iter("tag")}
-        ways[int(w.get("id"))] = (refs, tags)
+        refs = [int(_req(nd, "ref")) for nd in w.iter("nd")]
+        tags = {t.get("k", ""): t.get("v", "") for t in w.iter("tag")}
+        ways[int(_req(w, "id"))] = (refs, tags)
     b = root.find("bounds")
     if origin is None:
         if b is not None:
-            origin = ((float(b.get("minlat")) + float(b.get("maxlat"))) / 2,
-                      (float(b.get("minlon")) + float(b.get("maxlon"))) / 2)
+            origin = ((float(_req(b, "minlat")) + float(_req(b, "maxlat"))) / 2,
+                      (float(_req(b, "minlon")) + float(_req(b, "maxlon"))) / 2)
         else:
             lats, lons = zip(*nodes.values())
             origin = (float(np.mean(lats)), float(np.mean(lons)))
@@ -274,24 +282,24 @@ def read_osm(path: Path, origin: tuple[float, float] | None = None, name: str | 
                 air.roads.append(Road(wid, [[round(x, 2), round(y, 2)] for x, y in pts], tags["highway"]))
     # multipolygon relations: outer ways only (inner courtyards are ignored -> conservative)
     for rel in root.iter("relation"):
-        tags = {t.get("k"): t.get("v") for t in rel.iter("tag")}
+        tags = {t.get("k", ""): t.get("v", "") for t in rel.iter("tag")}
         if tags.get("type") != "multipolygon" or not ("building" in tags or _is_no_fly(tags)):
             continue
         for m in rel.iter("member"):
-            if m.get("type") == "way" and m.get("role") == "outer" and int(m.get("ref")) in ways:
-                refs, _ = ways[int(m.get("ref"))]
+            if m.get("type") == "way" and m.get("role") == "outer" and int(_req(m, "ref")) in ways:
+                refs, _ = ways[int(_req(m, "ref"))]
                 ring = _ring(xy(refs)) if len(refs) >= 4 and refs[0] == refs[-1] else None
                 if not ring:
                     continue
                 if "building" in tags:
                     top, base, src = building_height(tags)
-                    air.buildings.append(Building(int(rel.get("id")), ring, round(top, 2), round(base, 2),
+                    air.buildings.append(Building(int(_req(rel, "id")), ring, round(top, 2), round(base, 2),
                                                   tags["building"], src))
                 else:
-                    air.no_fly.append(NoFly(int(rel.get("id")), ring, _is_no_fly(tags)))
+                    air.no_fly.append(NoFly(int(_req(rel, "id")), ring, _is_no_fly(tags) or ""))
     if b is not None:
-        x0, y0 = frame.to_xy(float(b.get("minlat")), float(b.get("minlon")))
-        x1, y1 = frame.to_xy(float(b.get("maxlat")), float(b.get("maxlon")))
+        x0, y0 = frame.to_xy(float(_req(b, "minlat")), float(_req(b, "minlon")))
+        x1, y1 = frame.to_xy(float(_req(b, "maxlat")), float(_req(b, "maxlon")))
         air.bounds = [round(float(x0), 2), round(float(y0), 2), round(float(x1), 2), round(float(y1), 2)]
     else:
         allxy = np.array([p for bd in air.buildings for p in bd.polygon] or [[0, 0]])

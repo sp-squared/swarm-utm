@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "civilian-swarm"
+version = "0.1.0"
+description = "Decentralized multi-drone traffic management with machine-checked separation guarantees"
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+dynamic = ["dependencies", "optional-dependencies"]
+
+# requirements*.txt stay the single source of truth (the Docker images install from them).
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+optional-dependencies = { detect = { file = ["requirements-detect.txt"] } }
+
+# Install editable (`pip install -e .`): runtime/ loads the C library from runtime/build in the source tree.
+[tool.setuptools.packages.find]
+include = ["swarm_sim*", "detectbench*", "runtime*"]
+
+[tool.setuptools.package-data]
+"swarm_sim.viz" = ["schemas/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+[tool.ruff.lint]
+select = ["E9", "F"]          # syntax errors and pyflakes: the CI gate. Widen deliberately, not by default.
+
+[tool.mypy]
+python_version = "3.13"
+ignore_missing_imports = true
+files = ["swarm_sim"]
+
+# Interface classes whose methods are deliberately body-less (subclasses implement them).
+[[tool.mypy.overrides]]
+module = ["swarm_sim.vehicle", "swarm_sim.twin.telemetry"]
+disable_error_code = ["empty-body"]

@@ -23,12 +23,19 @@ emergency, inspection), with machine-checked separation guarantees.
 `make help` lists everything. The usual ones:
 
 ```bash
+make install     # pip install -e . plus ruff and mypy (pyproject.toml)
 make test        # build the mini_town world if missing, then pytest (native Python)
 make lint        # ruff on swarm_sim, detectbench, scripts, tests
+make typecheck   # mypy on swarm_sim
+make check       # lint + typecheck + test: what CI's python job runs
 make demo        # OSM -> world -> Tier A comparison runs (scripts/demo.sh)
 make docker-test # the same tests in the eval image
 make proofs      # Lean proofs, C library, FFI tests (Docker)
 ```
+
+CI (`.github/workflows/ci.yml`) runs two jobs on every push and pull request: `python` (ruff, mypy, pytest, with the
+mini_town world built from the fixture) and `proofs` (the Docker `proofs` image: `lake build`, `scripts/check_axioms.sh`
+which fails on any `sorry` or non-standard axiom, the C library, and the FFI tests, which fail instead of skipping there).
 
 ## Quick start (Docker Desktop, from the repo root)
 

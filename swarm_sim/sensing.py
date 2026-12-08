@@ -51,6 +51,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass
+from typing import Any
 
 import numpy as np
 
@@ -60,7 +61,7 @@ AREA_BINS = np.array([16.0, 32.0, 64.0, 128.0]) ** 2
 # Measured rows of docs/results/detect.md (Jetson Orin Nano, end to end per frame).
 # recall: detections/ground truth per area bin at the 0.25 operating threshold;
 # latency_ms: p50, p95, p99, max; fps: sustained mean rate.
-BENCH = {
+BENCH: dict[tuple[str, str], dict[str, Any]] = {
     ("yolo26n", "fp32"): {"recall": (45 / 277, 144 / 500, 101 / 620, 67 / 264, 85 / 531),
                           "latency_ms": (63.1, 79.6, 113.7, 208.2), "fps": 15.4},
     ("yolo26n", "int8"): {"recall": (23 / 277, 102 / 500, 88 / 620, 39 / 264, 48 / 531),
@@ -123,7 +124,7 @@ class VisionSensor:
         self.tracks: list[dict] = []
         self.pending: list[list] = []
         self._ghost = 0
-        self.stats = {"frames": 0, "detections": 0, "false_positives": 0, "deliveries": 0,
+        self.stats: dict[str, Any] = {"frames": 0, "detections": 0, "false_positives": 0, "deliveries": 0,
                       "confirmations": 0, "tracks_dropped": 0, "first_detection_ranges": []}
 
     def _ensure(self, n: int):
@@ -232,7 +233,7 @@ class VisionSensor:
     def detection_probability(self, range_m: float) -> float:
         """Per-frame detection probability at `range_m` (the recall-bin model, FOV assumed)."""
         area = (self.f_px * self.p.target_size_m / max(range_m, 1e-6)) ** 2
-        return float(self.recall[min(np.searchsorted(AREA_BINS, area), len(self.recall) - 1)])
+        return float(self.recall[min(int(np.searchsorted(AREA_BINS, area)), len(self.recall) - 1)])
 
     def stats_dict(self) -> dict:
         return {k: (len(v) if k == "first_detection_ranges" else int(v)) for k, v in self.stats.items()} | {

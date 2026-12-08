@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: lint, types, tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: ruff check swarm_sim detectbench scripts tests
+      - run: mypy
+      # tests/conftest.py builds the mini_town world from the fixture OSM file, so the hub and twin tests run.
+      # The FFI tests skip here (no Lean library); the proofs job runs them.
+      - run: pytest -q
+
+  proofs:
+    name: Lean proofs, checker, audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      # lake build, sorry/axiom check, C library + smoke test, FFI tests, scheduler and twin audit tests.
+      - run: docker compose -f docker/compose.yaml build proofs
+      - run: docker compose -f docker/compose.yaml run --rm -e REQUIRE_VERIFIED_CHECKER=1 proofs

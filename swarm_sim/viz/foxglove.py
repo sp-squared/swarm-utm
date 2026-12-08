@@ -123,7 +123,7 @@ def export(scene: Scene, out: str | Path, every: float = 1.0, start: float | Non
             w.add_message(ch[topic], log_time=ns, publish_time=ns, data=json.dumps(msg, separators=(",", ":")).encode())
 
         times = scene.times(every, start, end)
-        if times:
+        if times and scene.air is not None:
             put("/world", times[0], world_update(scene.air, times[0]))
         prev = None
         for t in times:

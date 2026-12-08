@@ -168,7 +168,8 @@ def generate_missions(air: Airspace, rates_per_h: dict, duration_s: float, seed:
                 break
             releases.append((t, kind))
     releases.sort()
-    missions, pad_next = [], {h.name: 0 for h in air.hubs}
+    missions: list[Mission] = []
+    pad_next = {h.name: 0 for h in air.hubs}
     for t, kind in releases:
         for _ in range(max_tries):
             m = _make(air, kind, t, rng, rp, pad_next)

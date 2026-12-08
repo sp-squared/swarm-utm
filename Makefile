@@ -6,7 +6,7 @@ WORLD  := data/worlds/mini_town/airspace.json
 LINT   := swarm_sim detectbench scripts tests
 
 .DEFAULT_GOAL := help
-.PHONY: help world test lint demo hubs docker-build docker-test proofs clean
+.PHONY: help install world test lint typecheck check demo hubs docker-build docker-test proofs clean
 
 help: ## list targets
 	@grep -E '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-14s %s\n", $$1, $$2}'
@@ -20,8 +20,16 @@ world: $(WORLD) ## build the bundled mini_town world (no network)
 test: world ## pytest, native (world built first so hub/twin tests do not skip)
 	$(PYTHON) -m pytest -q
 
-lint: ## ruff (syntax errors and pyflakes) on the Python sources
-	$(PYTHON) -m ruff check --isolated --select E9,F $(LINT)
+install: ## editable install with the dev tools (ruff, mypy, pytest)
+	$(PYTHON) -m pip install -e . -r requirements-dev.txt
+
+lint: ## ruff (config in pyproject.toml) on the Python sources
+	$(PYTHON) -m ruff check $(LINT)
+
+typecheck: ## mypy on swarm_sim (config in pyproject.toml)
+	$(PYTHON) -m mypy
+
+check: lint typecheck test ## everything CI's python job runs
 
 demo: ## OSM -> world -> Tier A policy x scheduler comparison
 	bash scripts/demo.sh
@@ -35,7 +43,7 @@ docker-build: ## build the eval and proofs images
 docker-test: ## pytest in the eval image
 	$(DC) run --rm eval
 
-proofs: ## Lean proofs, C library (ABI 3), FFI tests, twin audit test (Docker)
+proofs: ## Lean proofs, sorry/axiom check, C library (ABI 3), FFI tests, twin audit test (Docker)
 	$(DC) run --rm proofs
 
 clean: ## remove generated worlds, runs and caches
