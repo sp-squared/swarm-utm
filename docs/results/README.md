@@ -10,6 +10,8 @@ per-run tables.
 | 5 | Hub sequencing | [milestone5.md](milestone5.md) |
 | 5.5 | Landing reservations | [milestone5_5.md](milestone5_5.md) |
 | - | Detection benchmark (Jetson Orin Nano) | [detect.md](detect.md) |
+| - | Sensing sweep: intruder rate x sensing variant, with and without vertical escape (5 seeds) | [sensing_sweep.md](sensing_sweep.md) |
+| - | Detection sweep: detection range x confirmation frames against blind and oracle bounds (6 paired seeds) | [detection_sweep.md](detection_sweep.md) |
 
 Figures are in `docs/figures/`. Sections below are newest first.
 

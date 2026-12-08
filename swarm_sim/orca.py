@@ -299,6 +299,7 @@ class OrcaPolicy:
         if len(ctrl) == 0:
             return out
         if self.sensor is not None:
+            self.sensor.coop = ctx.get("cooperative")
             self.sensor.update(fleet, fleet.t)
         tree = None if (self.sensor is not None and not p.broadcast_rid) else cKDTree(pos[ctrl, :2])
         k_of = {int(i): k for k, i in enumerate(ids)}

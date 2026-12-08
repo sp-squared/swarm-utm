@@ -124,8 +124,10 @@ class VisionSensor:
         self.tracks: list[dict] = []
         self.pending: list[list] = []
         self._ghost = 0
+        self.coop: Any = None      # per-target cooperative flags, set by the policy; None = not recorded
         self.stats: dict[str, Any] = {"frames": 0, "detections": 0, "false_positives": 0, "deliveries": 0,
-                      "confirmations": 0, "tracks_dropped": 0, "first_detection_ranges": []}
+                      "confirmations": 0, "tracks_dropped": 0, "first_detection_ranges": [],
+                      "confirm_ranges_nc": []}
 
     def _ensure(self, n: int):
         if n <= self.n:
@@ -201,6 +203,10 @@ class VisionSensor:
                     tr[j]["confirmed"] = True
                     self.stats["confirmations"] += 1
                     self.stats["first_detection_ranges"].append(tr[j]["first_r"])
+                    if j >= 0 and self.coop is not None and j < len(self.coop) and not self.coop[j]:
+                        # range to a non-cooperative target (intruder) at the moment its track confirms
+                        self.stats["confirm_ranges_nc"].append(
+                            float(np.hypot(*(fleet.pos[j, :2] - fleet.pos[i, :2]))))
             else:
                 tr[j]["misses"] += 1
                 if tr[j]["misses"] > p.coast_frames:
@@ -236,8 +242,10 @@ class VisionSensor:
         return float(self.recall[min(int(np.searchsorted(AREA_BINS, area)), len(self.recall) - 1)])
 
     def stats_dict(self) -> dict:
-        return {k: (len(v) if k == "first_detection_ranges" else int(v)) for k, v in self.stats.items()} | {
+        lists = ("first_detection_ranges", "confirm_ranges_nc")
+        return {k: (len(v) if k in lists else int(v)) for k, v in self.stats.items()} | {
             "first_detection_ranges_m": [round(float(r), 1) for r in self.stats["first_detection_ranges"]],
+            "confirm_ranges_nc_m": [round(float(r), 1) for r in self.stats["confirm_ranges_nc"]],
             "frame_period_s": round(self.period, 4), "f_px": round(self.f_px, 1)}
 
     def info(self) -> dict:

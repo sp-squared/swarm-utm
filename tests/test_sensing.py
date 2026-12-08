@@ -164,3 +164,23 @@ def test_orca_broadcast_path_unchanged_without_sensor():
     pol = OrcaPolicy()
     assert pol.sensor is None and "sensor" not in pol.info()
     assert math.isclose(pol._share(0, 1, 0, 0, np.array([False, False])), 0.5)
+
+
+# ------------------------------------------------------------------ confirmation-range statistic
+def test_confirm_range_recorded_only_for_non_cooperative_targets():
+    """Vehicle 0 sees a cooperative vehicle 1 (60 m) and a non-cooperative one 2 (90 m): only the latter's
+    range at confirmation is recorded, and only when the policy has told the sensor who is cooperative."""
+    def run(coop):
+        fleet = _fleet([(0, 0, 60), (60, 0, 60), (0, 90, 60)])
+        s = VisionSensor(PERFECT)
+        s.coop = coop
+        _run_sensor(s, fleet, 1.0)
+        return s.stats_dict()
+
+    st = run(np.array([True, True, False]))
+    assert st["confirmations"] > 0
+    assert st["confirm_ranges_nc"] > 0
+    # vehicle 1 (cooperative) is at 60 m from vehicle 0; the non-cooperative targets are 90 m from vehicle 0
+    # and 108.2 m from vehicle 1: never 60 m
+    assert all(r > 85.0 for r in st["confirm_ranges_nc_m"])
+    assert run(None)["confirm_ranges_nc"] == 0              # not told who is cooperative: nothing recorded

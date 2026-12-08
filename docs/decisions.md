@@ -309,6 +309,35 @@ detection range, not the vertical dimension, is the next lever. (One correction 
 way: the coop-coop LoS events on seeds 1 and 3 exist in the escape-off runs as well — identical
 seeded missions — the earlier table simply never aggregated them.)
 
+**S55. Detection range and confirmation time are not the lever: perfect detection buys nothing.** S54
+left detection range as the next lever; `scripts/sweep_detection.py` tests it (35 cells x 6 paired seeds,
+120 intruders/h, ORCA + descend_inhibit + vertical_escape, `docs/results/detection_sweep.md`). Two bounds
+bracket the camera: **blind** (detects nothing) and **oracle** (every intruder within 250 m detected every
+frame, 50 ms latency, confirmed at once). Coop-intruder events per run: blind 2.83, baseline camera 2.33,
+oracle 2.67; paired oracle - blind -0.17 [-0.60, +0.26] — across six seeds perfect sensing removes one event
+in total. All 20 zero-shot camera cells (R16 8-160 m x confirm 1-5) lie between 2.17 and 2.83 and every
+paired interval against the baseline spans 0; tuned recall adds escape maneuvers (60-88 per run against 16)
+and no fewer events. The reason is in the events themselves (`scripts/event_warning.py` on the oracle cell):
+all 16 had at least 11.5 s of warning between the intruder coming within 250 m and the loss of separation
+(median 19.8 s), and in 7 of 16 the cooperative vehicle was moving under 5 m/s horizontally (climbing,
+descending or holding, where the corridor-capped dodge has no authority). The limit is the avoidance
+envelope, not perception: horizontal authority inside the conformance corridor, vehicles that cannot move
+sideways, and a scheduler that never sees intruders. These are hypotheses for the next experiment, not
+results. What the confirmation window does cost is nuisance maneuvering: with 0.05 ghosts per frame,
+confirm = 1 produces 872 escapes per run (457 blocked) against 23 at confirm = 2, with the event count
+unchanged.
+
+Two corrections on the way, both worth remembering. (1) Plain `broadcast` sensing is not an upper bound:
+intruders have no Remote ID and `orca.py` builds its neighbour tree from cooperative vehicles only, so
+broadcast and blind are identical for intruders (2.83 events, 12.2 m minimum distance, both); the oracle cell
+is the real bound. (2) `hfov_deg` is not a range knob: the recall table is one constant (8 %) for every
+target under 16 px, so R16 only moves where the larger-size bins begin and the effective detection range is
+`max_range_m` (median intruder confirmation at 130-165 m for confirm 1-3 whatever R16 is). A track also
+confirms after `confirm_frames` total detections before it is dropped, not consecutive ones as the
+`VisionParams` comment says; left unchanged because it would move the milestone results. Power: about 2.7
+events per run over 6 seeds gives paired intervals of roughly ±0.9, so only effects above about one event per
+run (35 %) are excluded; one world, one intruder rate.
+
 ## Milestone 6: Gazebo and visualization
 
 **S45. Gazebo Harmonic on Ubuntu 24.04 for Tier B, not Jetty.** PX4 v1.16.2's `px4-rc.gzsim` requires gz-sim >= 8
