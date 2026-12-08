@@ -1,5 +1,5 @@
 """Vision-based neighbour sensing for the separation policy, parameterised by the Jetson
-detection benchmark (docs/results_detect.md, methodology in docs/detect_bench.md).
+detection benchmark (docs/results/detect.md, methodology in docs/detect_bench.md).
 
 The default ORCA neighbour model is perfect broadcast (Remote ID / ADS-B-like): every
 vehicle sees every other vehicle within 250 m, with true position and velocity and no
@@ -57,7 +57,7 @@ import numpy as np
 # Recall-table bin edges in apparent target area (px^2): <16^2 | 16-32^2 | 32-64^2 | 64-128^2 | >=128^2.
 AREA_BINS = np.array([16.0, 32.0, 64.0, 128.0]) ** 2
 
-# Measured rows of docs/results_detect.md (Jetson Orin Nano, end to end per frame).
+# Measured rows of docs/results/detect.md (Jetson Orin Nano, end to end per frame).
 # recall: detections/ground truth per area bin at the 0.25 operating threshold;
 # latency_ms: p50, p95, p99, max; fps: sustained mean rate.
 BENCH = {

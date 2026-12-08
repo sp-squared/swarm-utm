@@ -8,7 +8,6 @@ the recall bins use the operating threshold from the config.
 from __future__ import annotations
 
 import time
-from pathlib import Path
 
 import numpy as np
 

@@ -224,7 +224,7 @@ option, not the default: it recovers throughput but brings back flights that can
 ## Vision sensing (from the detection benchmark)
 
 **S50. The camera model is parameterised by measured numbers, not fitted ones.**
-`swarm_sim/sensing.py` turns `docs/results_detect.md` into a neighbour model for ORCA
+`swarm_sim/sensing.py` turns `docs/results/detect.md` into a neighbour model for ORCA
 (`--sensing vision`): frame rate and end-to-end latency come from the measured yolo26n row
 (default INT8 — same latency as FP32, thermally stable over 10 min), per-frame detection
 probability is the measured zero-shot recall binned by apparent target size (pixel area, mapped
@@ -278,20 +278,36 @@ than broadcast on the seed-1 sweep and improves the two fixable events (16.6 -> 
 recall) or the threat already sits inside the cruise band, where holding is LoS too. The cost side:
 every hold and dodge is nonconformance by construction (rate 0.997 vs 1.0 broadcast), and the
 tuned-recall what-if *adds* an event by provoking a dodge into a third party — more avoidance is
-not fewer conflicts. Remaining fixes are the deferred vertical dimension (climb/descend to a clear
-altitude) and detection range, in that order of expected value.
+not fewer conflicts. The vertical dimension followed in step 5 (S54): it widens passes but does
+not move counts, so detection range remains the open lever.
 
-**S53. Statistics before conclusions: the sensing sweep.** `scripts/sweep_sensing.py` runs
-intruder rate x sensing variant x seeds (ORCA + descend_inhibit everywhere) and reports mean +- std
-per cell (`docs/results_sensing_sweep.md`). On seeds 1-5, mini_town x1: zero-shot vision cuts
-en-route coop-intruder LoS ~19 % at 120 intruders/h (3.2 -> 2.6 events, 1.00 -> 0.81 per flight
-hour, ~1.7 sigma) and never hurts cooperative traffic (identical metrics at 0 intruders/h), but a
-tuned-recall what-if (0.5-0.9 per size bin) does no better than broadcast and pays in delay (+0.4 s
-median), conformance (-0.01) and a dodge-induced secondary conflict. Conclusion: the residual
-coop-intruder events are geometry-bound (threat inside the cruise or descent vertical band), not
-detection-bound, so the next lever is the deferred vertical dimension, not detector fine-tuning.
-The confirmation count is a track-churn proxy (zero-shot ~8.8k vs tuned ~3.8k confirmations at
-120/h), not coverage.
+**S54. Vertical escape — against camera-tracked intruders only — widens passes but does not
+prevent them.** `OrcaParams.vertical_escape` (default false, so milestone runs reproduce) adds
+the deferred vertical dimension from S52: when a perceived conflict is horizontally unfixable
+(predicted miss under h_sep + h_margin over `tau_s`, capped by the conformance corridor) and the
+predicted vertical gap stays under v_sep + v_margin, the vehicle climbs or descends
+`escape_clear_m` (13 m) away from the threat's dz, holds that altitude until the conflict clears,
+and resumes its route. A candidate level is vetoed by any perceived traffic within
+r + escape_margin (45 m) sitting in its band, by the ceiling, or when descending by
+max(escape_floor 25 m, building top + 13 m); both vetoed is counted as `escape_blocked` and
+horizontal ORCA alone carries the avoidance. Conflicts count only against NON-COOPERATIVE
+perceived threats (camera tracks, ghosts included) — a measured decision, not a precaution. The
+first version fired against cooperative conflicts too, and the sweep showed the harm: 57 escape
+activations per run at 0 intruders/h dragging vehicles off their intent boxes (seed-1 conformance
+1.00 -> 0.94), inhibit counters 4x higher, and coop-intruder events 3.2 -> 3.6 at 120/h broadcast
+(escape maneuvers moved cooperative traffic into intruder encounters). The mechanism is reciprocal
+escape: a cooperative pair escapes away from each other, doubling the displacement and undoing the
+scheduler's strategic separation (a climbing and a descending vehicle both escape-climbing past
+each other at 27.6 m horizontal). Restricted to intruders, every broadcast row reproduces the
+escape-off table bit-for-bit (escapes = 0) and conformance is back to 1.00, while the escape fires
+16.6 (vision) to 58.2 (tuned) times per run at 120 intruders/h. What it buys: coop-intruder
+minimum distance 10.0 -> 11.4 m vision, 9.3 -> 13.0 m tuned (worst seed 3.7 -> 7.5). What it does
+not buy: counts — 2.6 -> 2.8 vision, 3.2 -> 3.2 tuned, both inside noise. The residual counts are
+bounded by detection range and confirmation time and by blocked vetoes (both candidate levels
+busy 4.6 times per run vision, 13.4 tuned), not by maneuverability — the S52 ordering inverts:
+detection range, not the vertical dimension, is the next lever. (One correction surfaced on the
+way: the coop-coop LoS events on seeds 1 and 3 exist in the escape-off runs as well — identical
+seeded missions — the earlier table simply never aggregated them.)
 
 ## Milestone 6: Gazebo and visualization
 

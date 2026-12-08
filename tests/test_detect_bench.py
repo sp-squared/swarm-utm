@@ -13,7 +13,6 @@ from detectbench.config import load_config  # noqa: E402
 from detectbench.decode import (PreMeta, decode_detr, decode_yolo_end2end,  # noqa: E402
                                 decode_yolo_raw, nms)
 from detectbench.metrics import ap50, bin_labels, percentiles, recall_by_size  # noqa: E402
-from detectbench.models import COCO_CLASSES  # noqa: E402
 from detectbench.monitor import Monitor, parse_tegrastats  # noqa: E402
 from detectbench.report import render, sanity_checks  # noqa: E402
 

@@ -56,7 +56,7 @@ configs/tier_a.yaml + hubs ─► missions ─► routes (cruise layers, clearan
    slots with ring holding, arrival priority over ground departures, compact vs spread hub layouts,
    Theorem 4 (registry protocol); see the hub section below.
 5.5. **Done:** landing reservations: the planned arrival certified at admission and kept when no better
-   tactical slot exists, tactical plans from `now`, bounded emergency priority; `docs/results_milestone5_5.md`.
+   tactical slot exists, tactical plans from `now`, bounded emergency priority; `docs/results/milestone5_5.md`.
 6. **Done** (verified on Docker Desktop, CPU: 3 PX4 x500s flown in Gazebo, verified audit consistent; the viewer drives a real Harmonic world, records video, follows a live twin and shows in the GUI): Tier B in Gazebo, PX4 SITL x500s in the OSM world on Gazebo Harmonic
    (`--plant px4gz`, Ubuntu 24.04 images `gz` and `px4gz`; Harmonic, not Jetty, because PX4 v1.16.2 requires it), with
    vehicles spawned at their pads and removed after landing; one scene model of a twin run drawn by Gazebo
@@ -77,7 +77,7 @@ straight boundary-to-boundary crossings) run no DAA, broadcast nothing and file 
 are invisible to broadcast and to the scheduler, and LoS events involving one are tagged
 `intruder`. With `sensing` set (or `--sensing vision`), the camera model of
 `swarm_sim/sensing.py`, parameterised by the Jetson detection benchmark
-(`docs/results_detect.md`), covers what Remote ID cannot: per-vehicle frames at the measured rate
+(`docs/results/detect.md`), covers what Remote ID cannot: per-vehicle frames at the measured rate
 (~15 FPS for yolo26n), detection probability from the recall-by-target-size bins, pipeline latency
 sampled from the measured percentiles, ByteTrack-style confirmation and coast. With
 `broadcast_rid` (default) cooperative targets still arrive as Remote ID truth and the camera adds
@@ -95,6 +95,7 @@ low-altitude and terminal-area target exclusions apply as for broadcast. Extra r
 | Pass-through waypoints accept 5 m | ORCA can hold a vehicle 1–2 m off a waypoint indefinitely |
 | Building / no-fly guard (3 s look-ahead) | falls back to the clearance-checked route velocity |
 | Descend-only-when-clear (`descend_inhibit`, step 4) | horizontal ORCA cannot protect a descent (fixed vertical profile, 15 m corridor cap), so a vehicle holds altitude instead of descending into a perceived conflict; if already inside the threat's band when detected, it transits (holding would park it in LoS). Bounded hold (120 s), then it descends anyway |
+| Vertical escape (`vertical_escape`, step 5) | when a NON-COOPERATIVE (camera-tracked) conflict is horizontally unfixable (predicted miss < 35 m over 10 s) and sits inside the 13 m vertical band, the vehicle climbs or descends 13 m away from the threat and holds until the conflict clears, then resumes its route; a candidate level is vetoed by any perceived traffic in its band within 45 m, the ceiling, or (descending) max(25 m, building top + 13 m) — if both are vetoed, horizontal ORCA alone carries the avoidance. Never fires against cooperative traffic: reciprocal escape doubles the displacement and undoes the scheduler's separation (measured in the sweep: conformance 1.00 -> 0.94 on seed 1, inhibit counters 4x, coop-intruder events up) |
 
 What ORCA cannot fix is overlapping intents: two flights planned into the same airspace at the same
 time. Those need the strategic scheduler (milestone 4).

@@ -14,7 +14,6 @@ from typing import Callable, Iterator
 import numpy as np
 
 from .backends import Backend
-from .decode import PreMeta
 
 IMG_EXTS = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 

@@ -39,7 +39,11 @@ orca:                            # swarm_sim.orca.OrcaParams (h_sep_m, v_sep_m, 
   descend_inhibit: false         # true for DAA runs: hold altitude rather than descend into a
                                  # perceived conflict (horizontal ORCA cannot protect a descent);
                                  # the hold is bounded by inhibit_max_s, then it descends anyway
-sensing: null                    # null: perfect broadcast | vision: camera model (docs/results_detect.md)
+  vertical_escape: false         # true for DAA runs: climb/descend to a clear altitude when a
+                                 # non-cooperative (camera-tracked) conflict is horizontally
+                                 # unfixable and sits inside the vertical band, then resume the
+                                 # route; never fires against cooperative traffic (swarm_sim/orca.py)
+sensing: null                    # null: perfect broadcast | vision: camera model (docs/results/detect.md)
 # sensing:                       # swarm_sim.sensing.VisionParams; enables --sensing vision by default
 #   model: yolo26n
 #   precision: int8

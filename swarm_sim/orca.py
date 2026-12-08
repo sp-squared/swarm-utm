@@ -42,7 +42,7 @@ Neighbour state by default comes from the fleet, i.e. perfect broadcast (Remote 
 with no latency or noise. Non-cooperative vehicles (ctx "cooperative" False — intruders) are
 invisible to broadcast and run no DAA themselves: they are neither controlled nor avoided.
 Pass `sensor=VisionSensor(...)` (swarm_sim.sensing) to add the camera model parameterised by the
-Jetson detection benchmark (docs/results_detect.md): range- and FOV-limited detections at the
+Jetson detection benchmark (docs/results/detect.md): range- and FOV-limited detections at the
 measured frame rate and latency, tracker confirmation and coast. With `broadcast_rid` (default)
 the camera supplements Remote ID — cooperative targets arrive as truth, intruders as camera
 tracks; with it off, even cooperative traffic is camera-only. A vision-detected target carries no
@@ -91,6 +91,14 @@ class OrcaParams:
     descend_min_m: float = 3.0    # a leg must drop at least this much to count as a descent
     descend_margin_s: float = 10.0  # threat lookahead beyond the descent time
     inhibit_max_s: float = 120.0  # then descend anyway (bounded hold, like the hub's land-anyway)
+    vertical_escape: bool = False # tactical vertical escape: when a conflict is horizontally
+                                  # unfixable (predicted miss < h_sep + h_margin) and the threat
+                                  # sits inside the vertical band, climb/descend to a clear
+                                  # altitude, then resume the route
+    escape_clear_m: float = 13.0  # altitude change sought = v_sep + v_margin
+    escape_margin_m: float = 10.0 # resume cruise once predicted miss exceeds r + this; also the
+                                  # horizontal radius inside which other threats veto a candidate
+    escape_floor_m: float = 25.0  # never escape-descend below this (climb preferred)
 
 
 @dataclass
@@ -232,11 +240,13 @@ class OrcaPolicy:
         self.stats = {"agent_steps": 0, "constrained": 0, "infeasible": 0, "corridor_active": 0, "corridor_clip": 0,
                       "guard_fallback": 0,
                       "stalled_agent_steps": 0, "right_of_way_pairs": 0,
-                      "descent_inhibited": 0, "descent_forced": 0, "descent_transit": 0}
+                      "descent_inhibited": 0, "descent_forced": 0, "descent_transit": 0,
+                      "escapes": 0, "escape_steps": 0, "escape_blocked": 0}
         self.stall_t = None        # per vehicle: seconds without progress
         self.best_d = None         # per vehicle: closest distance to the current target so far
         self.target = None
         self.inhibit_t = None      # per vehicle: seconds the current descent has been held
+        self.escape_z = None       # per vehicle: escape target altitude (nan = not escaping)
 
     def _share(self, i, j, pr_i, pr_j, stalled) -> float:
         """Fraction of the avoidance taken by i against j; share(i,j) + share(j,i) == 1."""
@@ -263,6 +273,7 @@ class OrcaPolicy:
         if self.stall_t is None or len(self.stall_t) != n:
             self.stall_t, self.best_d, self.target = np.zeros(n), np.full(n, np.inf), np.full((n, 3), np.nan)
             self.inhibit_t = np.zeros(n)
+            self.escape_z = np.full(n, np.nan)
         want = np.linalg.norm(out[:, :2], axis=1) > p.stall_want_ms
         tgt = ctx.get("leg_b")
         if tgt is not None:
@@ -302,6 +313,7 @@ class OrcaPolicy:
             pi, vi = pos[i, :2], vel[i, :2]
             soft = []
             perceived = []                              # everything this vehicle can see, pre-gate
+            perceived_nc = []                           # and whether it is non-cooperative
             if self.sensor is not None:
                 cands = []
                 if p.broadcast_rid:                     # cooperative targets arrive via Remote ID
@@ -310,6 +322,7 @@ class OrcaPolicy:
                             continue
                         j = ctrl[b]
                         perceived.append((pos[j], vel[j]))
+                        perceived_nc.append(False)
                         dz = pos[j, 2] - pos[i, 2]
                         dvz = vel[j, 2] - vel[i, 2]
                         closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
@@ -325,6 +338,7 @@ class OrcaPolicy:
                             np.min(np.hypot(pj[0] - hubs[:, 0], pj[1] - hubs[:, 1])) < p.terminal_radius_m:
                         continue
                     perceived.append((pj, vj))
+                    perceived_nc.append(not (j >= 0 and (coop is None or bool(coop[j]))))
                     dz = pj[2] - pos[i, 2]
                     dvz = vj[2] - vel[i, 2]
                     closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
@@ -356,6 +370,7 @@ class OrcaPolicy:
                         continue
                     j = ctrl[b]
                     perceived.append((pos[j], vel[j]))
+                    perceived_nc.append(False)
                     dz = pos[j, 2] - pos[i, 2]
                     dvz = vel[j, 2] - vel[i, 2]
                     closing = max(0.0, -math.copysign(1.0, dz) * dvz) * p.tau_s
@@ -403,6 +418,8 @@ class OrcaPolicy:
                         continue
                 out[k, :2] = v2
             self._inhibit_descent(fleet, i, k, out, None if leg_b is None else leg_b[k], perceived)
+            if p.vertical_escape:
+                self._escape(fleet, i, k, out, perceived, perceived_nc, air)
         return out
 
     def _inhibit_descent(self, fleet, i, k, out, B, perceived):
@@ -457,6 +474,69 @@ class OrcaPolicy:
         out[k, 2] = max(out[k, 2], 0.0)
         self.inhibit_t[i] += self.dt
         self.stats["descent_inhibited"] += 1
+
+    def _escape(self, fleet, i, k, out, perceived, perceived_nc, air):
+        """Tactical vertical escape: a perceived threat whose predicted horizontal miss distance
+        over `tau_s` is inside h_sep + h_margin and whose predicted vertical gap stays under
+        v_sep + v_margin cannot be fixed by the horizontal dodge alone (the corridor caps it), so
+        the vehicle climbs or descends `escape_clear_m` away from the threat and holds that
+        altitude until the conflict clears, then resumes its route. Only non-cooperative threats
+        (camera tracks: intruders and ghosts) count as conflicts: against cooperative traffic the
+        escape is reciprocal, both vehicles take the full displacement away from each other, and
+        that doubled maneuver undoes the scheduler's strategic separation (observed: a climbing
+        and a descending vehicle escape-escaping each other into a 28 m LoS that does not occur
+        without the escape). Direction is away from the threat's predicted dz; a candidate is
+        vetoed if ANY perceived threat within r + escape_margin horizontally sits in its band,
+        or by the airspace ceiling, or (when descending) by max(escape_floor_m, building top +
+        v_sep + v_margin); if both directions are vetoed the escape is counted as escape_blocked
+        and horizontal ORCA alone carries the avoidance. Runs after the descent inhibitor, so an
+        escape overrides an inhibit hold."""
+        p = self.p
+        pi = fleet.pos[i]
+        zi = pi[2]
+        r = p.h_sep_m + p.h_margin_m
+        vg = p.v_sep_m + p.v_margin_m
+        conflicts = []
+        for (pj, vj), nc in zip(perceived, perceived_nc):
+            if not nc:
+                continue
+            rel_p = pj[:2] - pi[:2]
+            rel_v = vj[:2] - out[k, :2]
+            vv = float(rel_v @ rel_v)
+            tau = 0.0 if vv < 1e-12 else min(p.tau_s, max(0.0, -float(rel_p @ rel_v) / vv))
+            if float(np.hypot(*(rel_p + rel_v * tau))) >= r:
+                continue
+            dz = (float(pj[2]) + float(vj[2]) * tau) - (zi + out[k, 2] * tau)
+            if abs(dz) < vg:
+                conflicts.append(dz)
+        if not conflicts:
+            self.escape_z[i] = np.nan               # conflict cleared: resume the route
+            return
+        if math.isnan(self.escape_z[i]):
+            dirs = (1.0, -1.0) if conflicts[0] <= 0 else (-1.0, 1.0)
+            zt = None
+            for d in dirs:
+                cand = zi + d * p.escape_clear_m
+                if d > 0.0 and air is not None and cand > air.ceiling_m:
+                    continue
+                if d < 0.0:
+                    floor = p.escape_floor_m
+                    if air is not None:
+                        floor = max(floor, air.building_top_along(pi[:2], pi[:2], 5.0) + vg)
+                    if cand < floor:
+                        continue
+                if any(float(np.hypot(*(pj[:2] - pi[:2]))) < r + p.escape_margin_m
+                       and abs(cand - float(pj[2])) < vg for pj, _ in perceived):
+                    continue
+                zt = cand
+                break
+            if zt is None:
+                self.stats["escape_blocked"] += 1
+                return
+            self.escape_z[i] = zt
+            self.stats["escapes"] += 1
+        out[k, 2] = float(np.clip(self.escape_z[i] - zi, -fleet.p.v_down_max, fleet.p.v_up_max))
+        self.stats["escape_steps"] += 1
 
     def _clip(self, v, clip):
         """Limit the tangential velocity around a point so the predicted offset does not grow past

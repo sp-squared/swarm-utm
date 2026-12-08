@@ -94,7 +94,7 @@ for m in yolo26n yolo26s rfdetr_nano; do
     python3 scripts/detect_sustained.py --model $m --precision $p   # 10 min each
   done
 done
-python3 scripts/detect_report.py                     # writes docs/results_detect.md
+python3 scripts/detect_report.py                     # writes docs/results/detect.md
 ```
 
 Add `--precision torch` to any run for the PyTorch reference row (same pipeline, eager model).

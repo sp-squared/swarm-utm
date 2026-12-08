@@ -1,5 +1,5 @@
 """Comparison report: collect every run under runs_detect/ and render the markdown tables that go
-into docs/results_detect.md, plus sanity checks that catch broken or implausible numbers."""
+into docs/results/detect.md, plus sanity checks that catch broken or implausible numbers."""
 from __future__ import annotations
 
 import json

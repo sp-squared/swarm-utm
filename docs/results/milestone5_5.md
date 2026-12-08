@@ -1,6 +1,6 @@
 # Milestone 5.5 results: landing reservations (contingent landings)
 
-Same setup as milestone 5 (`docs/results_milestone5.md`): `mini_town`, digital twin with the Tier A plant,
+Same setup as milestone 5 (`docs/results/milestone5.md`): `mini_town`, digital twin with the Tier A plant,
 ORCA + FCFS, seeds 1-3, demand x1 / x2 / x5, identical missions in every configuration, 30 m / 10 m separation
 everywhere, 5 m terminal / 20 m en-route lateral buffers. The milestone 5 rows are the milestone 5 runs; the
 `sequence` mode still reproduces them bit for bit (tracks, events and report, checked on compact x2 seed 1).

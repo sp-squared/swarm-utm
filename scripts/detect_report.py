@@ -1,6 +1,6 @@
-"""Render the comparison tables from every run under runs_detect/ into docs/results_detect.md.
+"""Render the comparison tables from every run under runs_detect/ into docs/results/detect.md.
 
-    python scripts/detect_report.py [--out docs/results_detect.md]
+    python scripts/detect_report.py [--out docs/results/detect.md]
 
 Sanity warnings (out-of-order percentiles, INT8 beating FP32 beyond noise, missing monitor logs)
 go to stderr.
@@ -16,7 +16,7 @@ from detectbench.report import write_report  # noqa: E402
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--config", type=Path, default=ROOT / "configs/detect_bench.yaml")
-ap.add_argument("--out", type=Path, default=ROOT / "docs/results_detect.md")
+ap.add_argument("--out", type=Path, default=ROOT / "docs/results/detect.md")
 args = ap.parse_args()
 
 cfg = load_config(args.config)

@@ -9,7 +9,6 @@ from pathlib import Path
 
 from .config import BenchConfig
 from .latency import summarize_timings
-from .metrics import percentiles
 from .monitor import Monitor
 from .pipeline import run_pipeline
 from .runner import default_source, prepare, run_dir, write_json

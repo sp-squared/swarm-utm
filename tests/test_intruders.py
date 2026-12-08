@@ -9,7 +9,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from swarm_sim.metrics import summarise  # noqa: E402
-from swarm_sim.missions import RoutingParams, Waypoint, Mission, generate_intruders  # noqa: E402
+from swarm_sim.missions import Waypoint, Mission, generate_intruders  # noqa: E402
 from swarm_sim.orca import OrcaParams, OrcaPolicy  # noqa: E402
 from swarm_sim.osm import read_osm  # noqa: E402
 from swarm_sim.sensing import VisionParams, VisionSensor  # noqa: E402
@@ -178,6 +178,92 @@ def test_descent_inhibit_ignores_clear_corridor():
     assert pol.stats["descent_inhibited"] == 0
     assert fleet.pos[0, 2] < 20.0                         # it did descend
     assert breached_at is None
+
+
+# ------------------------------------------------------------------ vertical escape
+def _escape_scenario(params, coop, steps=900, threat_dz=0.0):
+    """Vehicle 0 (-300,0,60) vs intruder (+300,0,60+threat_dz), head-on with corridor legs along
+    the x-line, so the corridor caps the horizontal dodge at 15 m (< the 35 m conflict radius).
+    Returns (fleet, policy, dz_at_pass): the vertical gap on every step with h < 30 m."""
+    vp = VehicleParams()
+    fleet = KinematicFleet(2, vp, [(-300.0, 0.0, 60.0), (300.0, 0.0, 60.0 + threat_dz)])
+    fleet.on[:] = True
+    goals = [(300.0, 0.0, 60.0), (-300.0, 0.0, 60.0 + threat_dz)]
+    pol = OrcaPolicy(params, 0.1, sensor=VisionSensor(PERFECT))
+    legs = {"leg_a": np.array([[-300.0, 0.0, 60.0], [300.0, 0.0, 60.0 + threat_dz]]),
+            "leg_b": np.array([[300.0, 0.0, 60.0], [-300.0, 0.0, 60.0 + threat_dz]]),
+            "priority": np.ones(2, int), "cooperative": np.asarray(coop, bool)}
+    dz_at_pass = []
+    for _ in range(steps):
+        d = np.asarray(goals) - fleet.pos
+        sp = np.linalg.norm(d[:, :2], axis=1, keepdims=True)
+        desired = np.zeros((2, 3))
+        desired[:, :2] = d[:, :2] / np.maximum(sp, 1e-9) * np.minimum(vp.cruise_xy, sp)
+        fleet.command_velocity(np.arange(2), pol.adjust(fleet, np.arange(2), desired, legs))
+        fleet.step(0.1)
+        h = float(np.hypot(*(fleet.pos[0, :2] - fleet.pos[1, :2])))
+        if h < 30.0:
+            dz_at_pass.append(abs(fleet.pos[0, 2] - fleet.pos[1, 2]))
+    return fleet, pol, dz_at_pass
+
+
+def test_vertical_escape_climbs_to_clear_altitude():
+    """Co-altitude head-on intruder, dodge capped by the corridor: the escape climbs to the clear
+    altitude, the pass keeps vertical separation, and the route resumes once the conflict clears."""
+    fleet, pol, dz_at_pass = _escape_scenario(OrcaParams(vertical_escape=True), [True, False])
+    assert pol.stats["escapes"] >= 1 and pol.stats["escape_steps"] > 0
+    assert dz_at_pass and min(dz_at_pass) >= 10.0         # no loss of separation at the pass
+    assert math.isnan(pol.escape_z[0])                    # conflict passed: escape ended
+
+
+def test_vertical_escape_off_breaches_same_geometry():
+    """Same geometry without the escape: the corridor-capped dodge cannot clear the cylinder."""
+    _, pol, dz_at_pass = _escape_scenario(OrcaParams(), [True, False])
+    assert pol.stats["escape_steps"] == 0
+    assert dz_at_pass and min(dz_at_pass) < 10.0          # co-altitude pass: LoS
+
+
+def test_vertical_escape_descends_when_threat_is_above():
+    """Threat 5 m above inside the band: the escape picks descend (away from the threat's dz) and
+    the floor permits, so separation is made vertically below the threat."""
+    fleet, pol, dz_at_pass = _escape_scenario(OrcaParams(vertical_escape=True), [True, False],
+                                              threat_dz=5.0)
+    assert pol.stats["escapes"] >= 1 and pol.stats["escape_steps"] > 0
+    assert fleet.pos[0, 2] < 55.0                         # it descended (target 60 - 13 = 47 m)
+    assert dz_at_pass and min(dz_at_pass) >= 10.0
+
+
+def test_vertical_escape_blocked_by_traffic_at_both_levels():
+    """Threats parked at both candidate escape altitudes (73 m and 47 m) within the veto radius:
+    neither direction is clear, so the escape is vetoed and counted, never activated."""
+    vp = VehicleParams()
+    fleet = KinematicFleet(4, vp, [(-30.0, 0.0, 60.0), (30.0, 0.0, 60.0),
+                                   (0.0, 0.0, 73.0), (0.0, 0.0, 47.0)])
+    fleet.on[:] = True
+    pol = OrcaPolicy(OrcaParams(vertical_escape=True), 0.1, sensor=VisionSensor(PERFECT))
+    goals = np.array([[30.0, 0.0, 60.0], [30.0, 0.0, 60.0], [0.0, 0.0, 73.0], [0.0, 0.0, 47.0]])
+    legs = {"leg_a": np.array([[-30.0, 0.0, 60.0], [30.0, 0.0, 60.0], [0.0, 0.0, 73.0], [0.0, 0.0, 47.0]]),
+            "leg_b": goals,
+            "priority": np.ones(4, int), "cooperative": np.array([True, False, False, False])}
+    for _ in range(100):
+        desired = np.zeros((4, 3))
+        desired[0, 0] = vp.cruise_xy
+        fleet.command_velocity(np.arange(4), pol.adjust(fleet, np.arange(4), desired, legs))
+        fleet.step(0.1)
+    assert pol.stats["escape_blocked"] > 0
+    assert pol.stats["escapes"] == 0
+    assert math.isnan(pol.escape_z[0])
+
+
+def test_vertical_escape_ignores_cooperative_conflicts():
+    """Against cooperative traffic the escape never fires: both vehicles would escape away from
+    each other, and the doubled displacement undoes the scheduler's separation (measured in the
+    sweep: conformance 1.00 -> 0.94 on seed 1 and inhibit counters 4x higher, no gain)."""
+    p = OrcaParams(vertical_escape=True)
+    fleet, pol, _ = _escape_scenario(p, [True, True])
+    assert pol.stats["escapes"] == 0 and pol.stats["escape_steps"] == 0
+    fleet, pol, _ = _escape_scenario(p, [True, True], threat_dz=5.0)
+    assert pol.stats["escapes"] == 0 and pol.stats["escape_steps"] == 0
 
 
 # ------------------------------------------------------------------ end to end
