@@ -1,0 +1,5 @@
+# Landing hubs for la_union_station, local metres about the extract centre (34.0561, -118.2346).
+# Suggested by scripts/suggest_hubs.py from building and no-fly clearance only: check each spot on the map.
+hubs:
+  - {name: west_hub, x: -360, y: -124, pads: 6}   # 86 m from the nearest building
+  - {name: east_hub, x: 370, y: -94, pads: 4}   # 114 m from the nearest building
