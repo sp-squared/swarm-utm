@@ -1,0 +1,301 @@
+{
+ "run": "mini_town_orca-fcfs_s1_x5",
+ "crs": "EPSG:32613",
+ "world": "mini_town",
+ "seed": 1,
+ "rate_scale": 5.0,
+ "policy": "orca",
+ "scheduler": true,
+ "sim": {
+  "missions_flown": 144,
+  "completed": 144,
+  "los_events": {
+   "en_route": 0,
+   "terminal": 313,
+   "en_route_intruder": 0,
+   "terminal_intruder": 0,
+   "en_route_per_flight_hour": 0.0,
+   "min_dist_m": 0.0
+  },
+  "schedule": {
+   "scheduler": "fcfs",
+   "params": {
+    "h_sep_m": 30,
+    "v_sep_m": 10,
+    "delay_step_s": 10,
+    "max_delay_s": 900,
+    "max_layer_bump": 2,
+    "emergency_max_delay_s": 0,
+    "priority_max_delay_s": 30,
+    "reserve_fallback": false,
+    "terminal": "exclude"
+   },
+   "checker": "python-reference",
+   "requests": 172,
+   "accepted": 136,
+   "accepted_uncertified": 8,
+   "rejected": 28,
+   "ground_delay_s": {
+    "mean": 434.24,
+    "p95": 870.0,
+    "max": 890,
+    "delayed": 129
+   },
+   "layer_bumped": 101,
+   "wall_s": 45.69
+  }
+ },
+ "assumptions": {
+  "cell_m": 50.0,
+  "exposure_m": 50.0,
+  "road_speed_kmh": 30.0,
+  "corridor_lateral_m": 20.0,
+  "buffer_radii_m": [
+   40.0,
+   100.0,
+   250.0
+  ],
+  "h_sep_m": 30,
+  "v_sep_m": 10
+ },
+ "grid": {
+  "cells": 176,
+  "nx": 16,
+  "ny": 11
+ },
+ "autocorrelation": {
+  "los_all": {
+   "column": "los_all",
+   "moran_I": 0.11989174700293197,
+   "moran_expected": -0.005714285714285714,
+   "moran_p": 0.014,
+   "moran_z": 3.6855933492314543,
+   "hot_cells": 11,
+   "cells_with_values": 5
+  },
+  "los_enroute": {
+   "column": "los_enroute",
+   "moran_I": null,
+   "moran_p": null,
+   "moran_z": null,
+   "hot_cells": 0
+  },
+  "los_terminal": {
+   "column": "los_terminal",
+   "moran_I": 0.11989174700293197,
+   "moran_expected": -0.005714285714285714,
+   "moran_p": 0.014,
+   "moran_z": 3.6855933492314543,
+   "hot_cells": 11,
+   "cells_with_values": 5
+  },
+  "traffic_s": {
+   "column": "traffic_s",
+   "moran_I": 0.13234740677274692,
+   "moran_expected": -0.005714285714285714,
+   "moran_p": 0.005,
+   "moran_z": 4.184496189782132,
+   "hot_cells": 11,
+   "cells_with_values": 94
+  },
+  "rej_n": {
+   "column": "rej_n",
+   "moran_I": 0.0806425831202046,
+   "moran_expected": -0.005714285714285714,
+   "moran_p": 0.023,
+   "moran_z": 2.2673846333841943,
+   "hot_cells": 10,
+   "cells_with_values": 22
+  }
+ },
+ "hub_buffers": [
+  {
+   "hub": "west_depot",
+   "radius_m": 40.0,
+   "los_events": 199,
+   "los_share": 0.6357827476038339,
+   "flights_inside": 80
+  },
+  {
+   "hub": "east_depot",
+   "radius_m": 40.0,
+   "los_events": 113,
+   "los_share": 0.3610223642172524,
+   "flights_inside": 64
+  },
+  {
+   "hub": "west_depot",
+   "radius_m": 100.0,
+   "los_events": 200,
+   "los_share": 0.6389776357827476,
+   "flights_inside": 84
+  },
+  {
+   "hub": "east_depot",
+   "radius_m": 100.0,
+   "los_events": 113,
+   "los_share": 0.3610223642172524,
+   "flights_inside": 64
+  },
+  {
+   "hub": "west_depot",
+   "radius_m": 250.0,
+   "los_events": 200,
+   "los_share": 0.6389776357827476,
+   "flights_inside": 101
+  },
+  {
+   "hub": "east_depot",
+   "radius_m": 250.0,
+   "los_events": 113,
+   "los_share": 0.3610223642172524,
+   "flights_inside": 79
+  }
+ ],
+ "corridor": {
+  "lateral_m": 20.0,
+  "area_km2": 0.2200578929514987,
+  "share_of_extent": 0.5360645849387554,
+  "buildings_under": 64
+ },
+ "building_exposure": {
+  "buildings": 65,
+  "with_overflight": 64,
+  "max": 78,
+  "by_kind": [
+   {
+    "kind": "apartments",
+    "count": 9,
+    "mean": 31.33,
+    "max": 56
+   },
+   {
+    "kind": "commercial",
+    "count": 15,
+    "mean": 30.4,
+    "max": 57
+   },
+   {
+    "kind": "house",
+    "count": 10,
+    "mean": 24.8,
+    "max": 36
+   },
+   {
+    "kind": "office",
+    "count": 8,
+    "mean": 32.5,
+    "max": 58
+   },
+   {
+    "kind": "retail",
+    "count": 10,
+    "mean": 32.6,
+    "max": 62
+   },
+   {
+    "kind": "school",
+    "count": 1,
+    "mean": 0.0,
+    "max": 0
+   },
+   {
+    "kind": "yes",
+    "count": 12,
+    "mean": 37.83,
+    "max": 78
+   }
+  ],
+  "top5": [
+   {
+    "osm_id": 5002,
+    "kind": "yes",
+    "height_m": 8.0,
+    "overflights": 78
+   },
+   {
+    "osm_id": 5064,
+    "kind": "yes",
+    "height_m": 8.0,
+    "overflights": 64
+   },
+   {
+    "osm_id": 5004,
+    "kind": "retail",
+    "height_m": 7.5,
+    "overflights": 62
+   },
+   {
+    "osm_id": 5005,
+    "kind": "office",
+    "height_m": 45.0,
+    "overflights": 58
+   },
+   {
+    "osm_id": 5001,
+    "kind": "commercial",
+    "height_m": 18.0,
+    "overflights": 57
+   }
+  ]
+ },
+ "zones": [
+  {
+   "zone": "west_depot",
+   "area_km2": 0.2399682417211786,
+   "flight_km": 55.26106812260552,
+   "flights_n": 123,
+   "req_n": 110,
+   "rej_n": 16,
+   "km_per_km2": 230.28492323085774,
+   "rej_rate": 0.14545454545454545
+  },
+  {
+   "zone": "east_depot",
+   "area_km2": 0.17053806504528307,
+   "flight_km": 44.441640403291416,
+   "flights_n": 93,
+   "req_n": 62,
+   "rej_n": 12,
+   "km_per_km2": 260.59660282583127,
+   "rej_rate": 0.1935483870967742
+  }
+ ],
+ "zone_correlations": [],
+ "road_vs_drone": {
+  "n": 128,
+  "speed_kmh": 30.0,
+  "median_circuity": 1.2674003632026856,
+  "median_road_s": 50.62344185226182,
+  "median_drone_s": 120.75,
+  "median_speedup": 0.44912915488816885,
+  "drone_faster_share": 0.0,
+  "faster_share_by_road_kmh": {
+   "10": 0.84375,
+   "20": 0.0546875,
+   "30": 0.0,
+   "50": 0.0
+  },
+  "median_snap_m": 40.085090751864186,
+  "max_snap_m": 49.5100009672328
+ },
+ "clearance": {
+  "radius_m": 5.0,
+  "min_alt_m": 15.0,
+  "required_m": 15.0,
+  "transit": {
+   "flights": 106,
+   "min_m": 21.99353938211467,
+   "p5_m": 21.99878154839645,
+   "median_m": 36.9953524909311,
+   "below_required": 0
+  },
+  "inspection": {
+   "flights": 16,
+   "min_m": 2.8304713855264616,
+   "p5_m": 2.9571116061305522,
+   "median_m": 9.95443375048022,
+   "below_required": 15
+  }
+ }
+}

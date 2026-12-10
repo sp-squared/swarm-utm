@@ -14,7 +14,7 @@ dynamic = ["dependencies", "optional-dependencies"]
 # requirements*.txt stay the single source of truth (the Docker images install from them).
 [tool.setuptools.dynamic]
 dependencies = { file = ["requirements.txt"] }
-optional-dependencies = { detect = { file = ["requirements-detect.txt"] } }
+optional-dependencies = { detect = { file = ["requirements-detect.txt"] }, gis = { file = ["requirements-gis.txt"] } }
 
 # Install editable (`pip install -e .`): runtime/ loads the C library from runtime/build in the source tree.
 [tool.setuptools.packages.find]

@@ -16,6 +16,7 @@ emergency, inspection), with machine-checked separation guarantees.
 | 9. Centralized vs decentralized | not started | both will be `SeparationPolicy` + scheduler variants on the same runs |
 | Gazebo + visualization (milestone 6) | done (Docker Desktop, CPU) | PX4 x500s in the OSM world in Gazebo Harmonic (`--plant px4gz`); 3 vehicles flown, conformance 1.0, verified audit consistent; viewer with headless video and a live link (`scripts/gz_view.py`), Foxglove export; `docs/visualization.md` |
 | Digital twin (milestone 4.5) | done | `swarm_sim/twin/`: telemetry → state → verified conformance → replan / calibrate / predict, against Tier A, PX4 SITL or a replayed log; Theorem 3 (`docs/twin.md`) |
+| GIS workflow | done | `swarm_sim/gis/`, `scripts/gis_workflow.py`: runs -> GeoPackage, Moran's I / Gi* hot spots, exposure, road-vs-drone, web map; `docs/gis.md` |
 | Detection benchmark | harness done; Jetson runs pending | `detectbench/`: YOLO26n/s + RF-DETR Nano at FP32/INT8 on a Jetson Orin Nano — p50/p95/p99 per stage and end to end, zero-shot mAP@50 + size-binned recall, INT8 cost, 10-min sustained (throttling), peak memory; `docs/detect_bench.md` |
 
 ## Common tasks
@@ -94,6 +95,14 @@ JETSON_HOST=jetson.local bash scripts/jetson_push.sh -- bash scripts/jetson_pref
 # on the Jetson:
 docker compose -f docker/compose.yaml --profile jetson build detect
 docker compose -f docker/compose.yaml --profile jetson run --rm detect bash scripts/detect_demo.sh
+```
+
+GIS workflow (optional, `docs/gis.md`): any Tier A run becomes georeferenced layers (GeoPackage, UTM), hot-spot and
+exposure maps, a road-vs-drone network comparison, and a Leaflet web map. It does not touch the simulator.
+
+```bash
+pip install -r requirements-gis.txt
+python scripts/gis_workflow.py runs/mini_town_none_s1_x5 runs/mini_town_orca-fcfs_s1_x5   # or: make gis
 ```
 
 ## Results

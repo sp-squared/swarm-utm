@@ -15,6 +15,7 @@ weights/
 runs/
 runs_twin/
 runs_detect/
+gis/
 *.rrd
 detection_cache/
 outputs/

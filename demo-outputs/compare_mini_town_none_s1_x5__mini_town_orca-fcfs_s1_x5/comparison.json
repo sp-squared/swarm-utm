@@ -1,0 +1,203 @@
+{
+ "a": "mini_town_none_s1_x5",
+ "b": "mini_town_orca-fcfs_s1_x5",
+ "los_events": {
+  "a": 595.0,
+  "b": 313.0
+ },
+ "cells_fewer": 45,
+ "cells_more": 0,
+ "cells_same": 131,
+ "autocorrelation_los_all": {
+  "a": {
+   "column": "los_all",
+   "moran_I": 0.1396029886225597,
+   "moran_expected": -0.005714285714285714,
+   "moran_p": 0.009,
+   "moran_z": 4.185849712295086,
+   "hot_cells": 11,
+   "cells_with_values": 45
+  },
+  "b": {
+   "column": "los_all",
+   "moran_I": 0.11989174700293197,
+   "moran_expected": -0.005714285714285714,
+   "moran_p": 0.014,
+   "moran_z": 3.6855933492314543,
+   "hot_cells": 11,
+   "cells_with_values": 5
+  }
+ },
+ "hub_buffers": {
+  "a": [
+   {
+    "hub": "west_depot",
+    "radius_m": 40.0,
+    "los_events": 356,
+    "los_share": 0.5983193277310924,
+    "flights_inside": 97
+   },
+   {
+    "hub": "east_depot",
+    "radius_m": 40.0,
+    "los_events": 174,
+    "los_share": 0.292436974789916,
+    "flights_inside": 76
+   },
+   {
+    "hub": "west_depot",
+    "radius_m": 100.0,
+    "los_events": 362,
+    "los_share": 0.6084033613445378,
+    "flights_inside": 104
+   },
+   {
+    "hub": "east_depot",
+    "radius_m": 100.0,
+    "los_events": 175,
+    "los_share": 0.29411764705882354,
+    "flights_inside": 78
+   },
+   {
+    "hub": "west_depot",
+    "radius_m": 250.0,
+    "los_events": 382,
+    "los_share": 0.6420168067226891,
+    "flights_inside": 124
+   },
+   {
+    "hub": "east_depot",
+    "radius_m": 250.0,
+    "los_events": 189,
+    "los_share": 0.3176470588235294,
+    "flights_inside": 96
+   }
+  ],
+  "b": [
+   {
+    "hub": "west_depot",
+    "radius_m": 40.0,
+    "los_events": 199,
+    "los_share": 0.6357827476038339,
+    "flights_inside": 80
+   },
+   {
+    "hub": "east_depot",
+    "radius_m": 40.0,
+    "los_events": 113,
+    "los_share": 0.3610223642172524,
+    "flights_inside": 64
+   },
+   {
+    "hub": "west_depot",
+    "radius_m": 100.0,
+    "los_events": 200,
+    "los_share": 0.6389776357827476,
+    "flights_inside": 84
+   },
+   {
+    "hub": "east_depot",
+    "radius_m": 100.0,
+    "los_events": 113,
+    "los_share": 0.3610223642172524,
+    "flights_inside": 64
+   },
+   {
+    "hub": "west_depot",
+    "radius_m": 250.0,
+    "los_events": 200,
+    "los_share": 0.6389776357827476,
+    "flights_inside": 101
+   },
+   {
+    "hub": "east_depot",
+    "radius_m": 250.0,
+    "los_events": 113,
+    "los_share": 0.3610223642172524,
+    "flights_inside": 79
+   }
+  ]
+ },
+ "road_vs_drone": {
+  "a": {
+   "n": 150,
+   "speed_kmh": 30.0,
+   "median_circuity": 1.2860495974828974,
+   "median_road_s": 52.95530325950968,
+   "median_drone_s": 96.69999999999993,
+   "median_speedup": 0.5526709044516326,
+   "drone_faster_share": 0.0,
+   "faster_share_by_road_kmh": {
+    "10": 0.9266666666666666,
+    "20": 0.18666666666666668,
+    "30": 0.0,
+    "50": 0.0
+   },
+   "median_snap_m": 40.085090751864186,
+   "max_snap_m": 49.5100009672328
+  },
+  "b": {
+   "n": 128,
+   "speed_kmh": 30.0,
+   "median_circuity": 1.2674003632026856,
+   "median_road_s": 50.62344185226182,
+   "median_drone_s": 120.75,
+   "median_speedup": 0.44912915488816885,
+   "drone_faster_share": 0.0,
+   "faster_share_by_road_kmh": {
+    "10": 0.84375,
+    "20": 0.0546875,
+    "30": 0.0,
+    "50": 0.0
+   },
+   "median_snap_m": 40.085090751864186,
+   "max_snap_m": 49.5100009672328
+  }
+ },
+ "zones": {
+  "a": [
+   {
+    "zone": "west_depot",
+    "area_km2": 0.2399682417211786,
+    "flight_km": 68.2989013403089,
+    "flights_n": 149,
+    "req_n": 110,
+    "rej_n": 0,
+    "km_per_km2": 284.61641778275833,
+    "rej_rate": 0.0
+   },
+   {
+    "zone": "east_depot",
+    "area_km2": 0.17053806504528307,
+    "flight_km": 54.602807371134375,
+    "flights_n": 116,
+    "req_n": 62,
+    "rej_n": 0,
+    "km_per_km2": 320.17958780425744,
+    "rej_rate": 0.0
+   }
+  ],
+  "b": [
+   {
+    "zone": "west_depot",
+    "area_km2": 0.2399682417211786,
+    "flight_km": 55.26106812260552,
+    "flights_n": 123,
+    "req_n": 110,
+    "rej_n": 16,
+    "km_per_km2": 230.28492323085774,
+    "rej_rate": 0.14545454545454545
+   },
+   {
+    "zone": "east_depot",
+    "area_km2": 0.17053806504528307,
+    "flight_km": 44.441640403291416,
+    "flights_n": 93,
+    "req_n": 62,
+    "rej_n": 12,
+    "km_per_km2": 260.59660282583127,
+    "rej_rate": 0.1935483870967742
+   }
+  ]
+ }
+}

@@ -1,0 +1,3 @@
+Unzip over the root of swarm-utm (overwrites pyproject.toml, Makefile, .gitignore, README.md: each has a small additive change).
+Then: pip install -r requirements-gis.txt; python scripts/gis_workflow.py runs/<run> [runs/<run2>]; see docs/gis.md.
+demo-outputs/ holds what the workflow produced for mini_town (seed 1, x5 demand): no policy vs ORCA + FCFS scheduler.

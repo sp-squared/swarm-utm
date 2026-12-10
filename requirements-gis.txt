@@ -1,0 +1,7 @@
+# Optional: the GIS workflow (swarm_sim/gis, scripts/gis_workflow.py, docs/gis.md). Not needed by the simulator.
+geopandas>=1.0
+pyogrio>=0.9
+pyproj>=3.6
+libpysal>=4.10
+esda>=2.5
+networkx>=3.2
