@@ -32,7 +32,7 @@ class Telemetry:
     t: float                      # time the sample was taken (vehicle clock = sim clock)
     pos: np.ndarray               # ENU m (estimate from the autopilot, i.e. noisy)
     vel: np.ndarray               # ENU m/s
-    state: str                    # waiting | flying | landed | cancelled
+    state: str                    # waiting | flying | landed | cancelled | lost
     wp_idx: int                   # active waypoint of the current route (mission progress)
     hold_until: float             # end of the current hold, -1 if not holding
     route_ver: int = 1            # route version the progress fields refer to (1 = as dispatched, +1 per replan)

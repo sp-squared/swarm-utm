@@ -105,10 +105,11 @@ class DigitalTwin:
         self.predictor = Predictor(air, sp, policy_factory, tp)
         self.log, self.echo = log, echo
         self.routes: dict[int, Mission] = {}
-        self.status: dict[int, str] = {}          # waiting | flying | landed | cancelled
+        self.status: dict[int, str] = {}          # waiting | flying | landed | cancelled | lost
         self.decisions: list = []
         self.replans: list = []
         self.alerts: list = []
+        self.lost: list = []                      # vehicles the plant lost (terminal, withdrawn)
         self.intent_versions: list = []           # every registered plan version, for the offline audit
         self.last_replan: dict[int, float] = {}
         self.leg_start: dict[int, tuple] = {}     # vid -> (wp_idx, t) of the leg in progress
@@ -165,8 +166,13 @@ class DigitalTwin:
                 # altitude on the pad wanders by ~0.5 m, so a lower threshold measures noise)
                 self.liftoff[z.vid] = round(z.t - self.routes[z.vid].release_t - LIFTOFF_PROBE_M / self.vp_plan.v_up_max, 2)
             self._legs(z)
-            if z.state == "landed" and self.status.get(z.vid) != "landed":
-                self.status[z.vid] = "landed"
+            if z.state == "lost" and self.status.get(z.vid) != "lost":
+                self.lost.append({"vid": z.vid, "t": round(now, 2), "pos": [round(float(v), 1) for v in z.pos],
+                                  "wp_idx": z.wp_idx})
+                self.echo(f"  t={now:7.1f}  vehicle {z.vid} LOST at wp {z.wp_idx}: withdrawn from the schedule")
+                self._emit("/twin/lost", now, self.lost[-1])
+            if z.state in ("landed", "lost") and self.status.get(z.vid) not in ("landed", "lost"):
+                self.status[z.vid] = z.state
                 self.monitor.drop(z.vid)
                 self.sched.withdraw(z.vid)
                 for v in self.intent_versions:
@@ -506,7 +512,7 @@ class DigitalTwin:
         return {
             "plant": self.plant.name, "sim_s": round(sim_s, 1), "wall_s": round(wall, 1),
             "realtime_factor": round(sim_s / wall, 2) if wall > 0 else None,
-            "requests": len(self.requests), "decisions": dict(st),
+            "requests": len(self.requests), "decisions": dict(st), "lost": self.lost,
             "conformance": self.monitor.summary(),
             "alerts": {"nonconforming": sum(a["event"] == "nonconforming" for a in self.alerts),
                        "landing_overrun": sum(a.get("event_detail") == "landing_overrun" for a in self.alerts),

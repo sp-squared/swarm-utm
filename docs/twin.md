@@ -127,3 +127,10 @@ Results: `docs/results/milestone4_5.md`. Known limits:
 * Replanning only adds airborne holds. Rerouting and layer changes in the air come with hub
   sequencing (step 7) and the better scheduler.
 * Prediction is checked every 10 s over 60 s. A conflict that develops in under 10 s is ORCA's job.
+
+### Lost vehicles
+
+If PX4 disarms a vehicle while it is more than 3 m above its pad (a failsafe, a lost motor), the PX4 plant
+reports it `lost`: a terminal state, like `landed`. The twin withdraws its intents (versions are closed), drops it
+from the conformance monitor and carries on with the others, and the run no longer waits for it. Lost vehicles are
+listed in `report.json` under `lost` and `plant_truth.lost`, and the plant logs a `LOST` line.

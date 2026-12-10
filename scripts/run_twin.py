@@ -265,7 +265,8 @@ elif args.plant in ("px4", "px4gz"):
     tr = np.array(plant.track) if plant.track else np.zeros((0, 5))
     np.savez_compressed(out / "truth.npz", px4_track=tr)
     rep["disturbances"] = {"wind": wind, "faults": plant.fault_log, "faults_not_fired": plant.faults}
-    rep["plant_truth"] = {"completed": sum(s == "landed" for s in plant.state), "speed_factor": plant.speed,
+    rep["plant_truth"] = {"completed": sum(s == "landed" for s in plant.state), "lost": plant.lost,
+                          "speed_factor": plant.speed,
                           "simulator": "gazebo" if args.plant == "px4gz" else "sih",
                           "note": "Tier B truth = PX4 EKF local position at telemetry rate"}
     from swarm_sim.twin.px4 import tilt_summary

@@ -44,6 +44,9 @@ def px4_root() -> Path:
                             "`make px4_sitl_default` (Docker: service px4)")
 
 
+LOST_MIN_ALT_M = 3.0      # a disarm higher than this above the pad is a loss, not a touchdown
+
+
 def tilt_deg(roll_deg: float, pitch_deg: float) -> float:
     """Angle between the vehicle's up axis and vertical, from its roll and pitch."""
     c = math.cos(math.radians(roll_deg)) * math.cos(math.radians(pitch_deg))
@@ -75,6 +78,7 @@ class Px4Plant(Plant):
         #   {"kind": "motor_off", "vid": 1, "t": 100, "motor": 1}   PX4 failure injection: motor 1 stops
         self.faults = [dict(f) for f in faults]
         self.fault_log: list = []
+        self.lost: list = []                       # vehicles PX4 disarmed in the air
         self.tilt: list = []                           # (t, vid, tilt deg) while flying
         self.speed, self.rate_hz, self.sp_hz = speed_factor, rate_hz, setpoint_hz
         self.workdir, self.model, self.log = Path(workdir), model, log
@@ -150,7 +154,7 @@ class Px4Plant(Plant):
         if self.err:
             raise RuntimeError(f"PX4 plant: {self.err}")
         with self.lock:
-            done = all(s in ("landed", "cancelled", "idle") for s in self.state)
+            done = all(s in ("landed", "cancelled", "idle", "lost") for s in self.state)
             return not (done and self.t_plant >= self.t_end)
 
     def poll(self):
@@ -277,7 +281,7 @@ class Px4Plant(Plant):
 
     async def _vehicle(self, k: int, d):
         from mavsdk.offboard import VelocityNedYaw
-        latest = {"pv": None, "t": None, "in_air": False, "tilt": None}
+        latest = {"pv": None, "t": None, "in_air": False, "tilt": None, "armed": False, "was_armed": False}
 
         async def odo():
             async for o in d.telemetry.odometry():
@@ -297,6 +301,14 @@ class Px4Plant(Plant):
             async for a in d.telemetry.in_air():
                 latest["in_air"] = a
 
+        async def arm_stream():
+            try:
+                async for a in d.telemetry.armed():
+                    latest["armed"] = bool(a)
+                    latest["was_armed"] = latest["was_armed"] or bool(a)
+            except Exception:  # noqa: BLE001 - no armed stream: a vehicle can then not be declared lost
+                pass
+
         async def att():
             try:
                 async for a in d.telemetry.attitude_euler():
@@ -304,7 +316,7 @@ class Px4Plant(Plant):
             except Exception:  # noqa: BLE001 - no attitude stream: no tilt statistic
                 pass
 
-        tasks = [asyncio.ensure_future(f()) for f in (odo, pvs, air, att)]
+        tasks = [asyncio.ensure_future(f()) for f in (odo, pvs, air, att, arm_stream)]
         while latest["t"] is None or latest["pv"] is None:
             await asyncio.sleep(0.05)
         # wait for a mission and its release time
@@ -349,6 +361,10 @@ class Px4Plant(Plant):
                     wi, hold_until = 0, -1.0
             t = latest["t"]
             p, v = enu()
+            if self._disarmed_in_air(latest, p, pad):
+                await self._lose(k, t, p, wi, ver, "disarmed in flight (failsafe or fault)", m)
+                await self._end_streams(tasks)
+                return
             if self.faults:
                 await self._fire_faults(d, k, t)
             wi, hold_until, _adv = follow(m, wi, hold_until, p, t, self.sp)
@@ -372,6 +388,10 @@ class Px4Plant(Plant):
         while latest["in_air"]:
             p, v = enu()
             t = latest["t"]
+            if self._disarmed_in_air(latest, p, pad):
+                await self._lose(k, t, p, len(m.waypoints) - 1, ver, "disarmed during landing", m)
+                await self._end_streams(tasks)
+                return
             if t - last_tx >= 1.0 / self.rate_hz - 1e-6:
                 last_tx = t
                 self.q.put(Telemetry(k, t, p, v, "flying", len(m.waypoints) - 1, -1.0, int(ver)))
@@ -385,6 +405,22 @@ class Px4Plant(Plant):
             self.state[k] = "landed"
             self.last_pos[k] = p
         await self._end_streams(tasks)
+
+    @staticmethod
+    def _disarmed_in_air(latest, p, pad) -> bool:
+        """PX4 disarms a vehicle in the air only when something went wrong (a failsafe, a lost motor): the
+        vehicle has been armed, is not any more, and is still well above its pad. A touchdown disarm is low."""
+        return bool(latest["was_armed"] and not latest["armed"] and p[2] - pad[2] > LOST_MIN_ALT_M)
+
+    async def _lose(self, k, t, p, wi, ver, reason, m):
+        """Report the vehicle lost (terminal) and stop waiting for it: the other vehicles carry on."""
+        self.q.put(Telemetry(k, t, p, np.zeros(3), "lost", wi, -1.0, int(ver)))
+        with self.lock:
+            self.state[k] = "lost"
+            self.last_pos[k] = p
+            self.lost.append({"vid": k, "t": round(float(t), 2), "pos": [round(float(x), 1) for x in p],
+                              "wp_idx": int(wi), "of": len(m.waypoints), "reason": reason})
+        self.log(f"PX4 plant: vehicle {k} LOST at t={t:.1f} s, {p[2]:.0f} m up, waypoint {wi}/{len(m.waypoints)}: {reason}")
 
     async def _end_streams(self, tasks):
         """SIH: keep the telemetry streams alive, instance 0's odometry is the plant clock for everyone.

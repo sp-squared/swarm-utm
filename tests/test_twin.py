@@ -443,3 +443,67 @@ def test_px4_plant_flies_a_short_mission(air):  # pragma: no cover - integration
         assert plant.now() > t0                                 # the clock keeps running after landing
     finally:
         plant.close()
+
+
+# ------------------------------------------------------------------ lost vehicles
+def test_px4_disarm_in_the_air_is_a_loss_but_a_touchdown_disarm_is_not():
+    from swarm_sim.twin.px4 import Px4Plant
+    pad = (0.0, 0.0, 10.0)
+    armed = {"was_armed": True, "armed": True}
+    gone = {"was_armed": True, "armed": False}
+    never = {"was_armed": False, "armed": False}
+    assert not Px4Plant._disarmed_in_air(armed, (0, 0, 60.0), pad)        # flying normally
+    assert Px4Plant._disarmed_in_air(gone, (0, 0, 60.0), pad)             # failsafe in the air
+    assert not Px4Plant._disarmed_in_air(gone, (0, 0, 10.4), pad)         # touchdown disarm, at the pad
+    assert not Px4Plant._disarmed_in_air(never, (0, 0, 60.0), pad)        # not armed yet (stream starts False)
+
+
+def test_px4_plant_lose_marks_the_vehicle_terminal_and_ends_the_run():
+    import asyncio
+    import queue
+    import threading
+
+    from swarm_sim.twin.px4 import Px4Plant
+    plant = Px4Plant.__new__(Px4Plant)
+    plant.q, plant.lock, plant.log = queue.Queue(), threading.Lock(), lambda *_: None
+    plant.state, plant.last_pos, plant.lost = ["flying", "landed"], {}, []
+    from types import SimpleNamespace
+    m = SimpleNamespace(waypoints=[object(), object()])
+    asyncio.run(plant._lose(0, 123.4, np.array([5.0, 6.0, 40.0]), 1, 2, "disarmed in flight", m))
+    z = plant.poll()[0]
+    assert z.state == "lost" and z.vid == 0 and plant.state[0] == "lost"
+    assert plant.lost == [{"vid": 0, "t": 123.4, "pos": [5.0, 6.0, 40.0], "wp_idx": 1, "of": 2, "reason": "disarmed in flight"}]
+    plant.sp, plant.speed, plant.err, plant.t_plant, plant.t_end = SimParams(dt=0.001), 1.0, None, 200.0, 100.0
+    assert plant.advance() is False                                      # a lost vehicle no longer holds the run open
+
+
+def test_twin_withdraws_a_lost_vehicle_and_carries_on(air, tmp_path):
+    rp, ip, vp = RoutingParams(), IntentParams(), VehicleParams()
+    sp = SimParams(duration_s=600, max_extra_s=900)
+    req = generate_missions(air, {"delivery": 60, "emergency": 4, "inspection": 8}, 600, 4, rp)
+    plant = TierAPlant(air, req, vp, sp, None, PlantParams(seed=1))
+    lost: set[int] = set()
+    real_poll = plant.poll
+
+    def poll():
+        out = []
+        for z in real_poll():
+            if z.vid in lost:
+                continue                                                  # a lost vehicle sends nothing more
+            if not lost and z.state == "flying" and z.t > 120 and float(np.linalg.norm(z.vel)) > 1.0:
+                lost.add(z.vid)
+                z = Telemetry(z.vid, z.t, z.pos, z.vel * 0, "lost", z.wp_idx, -1.0, z.route_ver)
+            out.append(z)
+        return out
+    plant.poll = poll                                                     # type: ignore[method-assign]
+    log = TwinLog(tmp_path / "twin_log")
+    tw = DigitalTwin(air, plant, req, FcfsScheduler(air, vp, ip, rp), vp, ip, sp, lambda dt: None,
+                     TwinParams(predict_every_s=20), None, log, echo=lambda *_: None)
+    rep = tw.run(sp.duration_s + sp.max_extra_s)
+    log.close()
+    (vid,) = lost
+    assert tw.status[vid] == "lost" and [x["vid"] for x in rep["lost"]] == [vid]
+    assert all(v["valid_to"] is not None for v in tw.intent_versions if v["vid"] == vid)
+    assert sum(s == "landed" for s in tw.status.values()) >= 5            # the others carried on and landed
+    assert [k for k, s in tw.status.items() if s == "lost"] == [vid]
+    assert vid not in tw.state.flying()
