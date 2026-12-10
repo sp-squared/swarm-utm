@@ -388,7 +388,7 @@ class Px4Plant(Plant):
         while latest["in_air"]:
             p, v = enu()
             t = latest["t"]
-            if self._disarmed_in_air(latest, p, pad):
+            if self._disarmed_in_air(latest, p, pad, landing=True):
                 await self._lose(k, t, p, len(m.waypoints) - 1, ver, "disarmed during landing", m)
                 await self._end_streams(tasks)
                 return
@@ -407,10 +407,13 @@ class Px4Plant(Plant):
         await self._end_streams(tasks)
 
     @staticmethod
-    def _disarmed_in_air(latest, p, pad) -> bool:
-        """PX4 disarms a vehicle in the air only when something went wrong (a failsafe, a lost motor): the
-        vehicle has been armed, is not any more, and is still well above its pad. A touchdown disarm is low."""
-        return bool(latest["was_armed"] and not latest["armed"] and p[2] - pad[2] > LOST_MIN_ALT_M)
+    def _disarmed_in_air(latest, p, pad, landing=False) -> bool:
+        """Before the final approach a disarm is always a loss (a failsafe, a crash), at any height: nothing in
+        the mission disarms the vehicle. During the landing, PX4 disarms at touchdown, so only a disarm well
+        above the pad counts."""
+        if not (latest["was_armed"] and not latest["armed"]):
+            return False
+        return (p[2] - pad[2] > LOST_MIN_ALT_M) if landing else True
 
     async def _lose(self, k, t, p, wi, ver, reason, m):
         """Report the vehicle lost (terminal) and stop waiting for it: the other vehicles carry on."""

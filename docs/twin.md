@@ -130,7 +130,7 @@ Results: `docs/results/milestone4_5.md`. Known limits:
 
 ### Lost vehicles
 
-If PX4 disarms a vehicle while it is more than 3 m above its pad (a failsafe, a lost motor), the PX4 plant
+If PX4 disarms a vehicle while it is at any height before its final approach (or more than 3 m above its pad during the landing) (a failsafe, a lost motor), the PX4 plant
 reports it `lost`: a terminal state, like `landed`. The twin withdraws its intents (versions are closed), drops it
 from the conformance monitor and carries on with the others, and the run no longer waits for it. Lost vehicles are
 listed in `report.json` under `lost` and `plant_truth.lost`, and the plant logs a `LOST` line.

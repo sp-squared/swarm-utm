@@ -454,7 +454,9 @@ def test_px4_disarm_in_the_air_is_a_loss_but_a_touchdown_disarm_is_not():
     never = {"was_armed": False, "armed": False}
     assert not Px4Plant._disarmed_in_air(armed, (0, 0, 60.0), pad)        # flying normally
     assert Px4Plant._disarmed_in_air(gone, (0, 0, 60.0), pad)             # failsafe in the air
-    assert not Px4Plant._disarmed_in_air(gone, (0, 0, 10.4), pad)         # touchdown disarm, at the pad
+    assert Px4Plant._disarmed_in_air(gone, (0, 0, 10.4), pad)             # disarmed before the approach: lost, even on the ground
+    assert not Px4Plant._disarmed_in_air(gone, (0, 0, 10.4), pad, landing=True)   # touchdown disarm, at the pad
+    assert Px4Plant._disarmed_in_air(gone, (0, 0, 60.0), pad, landing=True)
     assert not Px4Plant._disarmed_in_air(never, (0, 0, 60.0), pad)        # not armed yet (stream starts False)
 
 
