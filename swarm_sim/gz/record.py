@@ -7,8 +7,10 @@ GUI markers (intent boxes) are not in the image: the camera renders server entit
 """
 from __future__ import annotations
 
+import struct
 import subprocess
 import threading
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -32,10 +34,33 @@ def image_rgb(width: int, height: int, step: int, data: bytes) -> bytes:
     return a.tobytes()
 
 
+def png_rgb(width: int, height: int, rgb: bytes) -> bytes:
+    """A PNG file from tightly packed RGB rows (no imaging library needed)."""
+    raw = b"".join(b"\x00" + rgb[r * width * 3:(r + 1) * width * 3] for r in range(height))
+
+    def chunk(tag: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
 class Recorder:
+    """`frames_dir`: also keep every `frames_every`-th camera image as `f_00001.png`, ... and an index
+    `frames.csv` (file, sim time in s) there; the MP4 is written either way."""
+
     def __init__(self, gz, out: str | Path, width: int = 1280, height: int = 720, fps: float = 10.0,
-                 step_size_s: float = 0.004, pose=((0, 0, 100), (0, 0.5, 0)), timeout_s: float = 120.0):
+                 step_size_s: float = 0.004, pose=((0, 0, 100), (0, 0.5, 0)), timeout_s: float = 120.0,
+                 frames_dir: str | Path | None = None, frames_every: int = 1):
         self.gz, self.w, self.h, self.fps = gz, width, height, fps
+        self.frames_dir = Path(frames_dir) if frames_dir else None
+        self.frames_every = max(1, int(frames_every))
+        self.saved = 0
+        self._index = None
+        if self.frames_dir is not None:
+            self.frames_dir.mkdir(parents=True, exist_ok=True)
+            self._index = open(self.frames_dir / "frames.csv", "w", encoding="utf-8")
+            self._index.write("file,video_frame,sim_t_s\n")
         self.steps = max(1, round(1.0 / fps / step_size_s))
         self.timeout = timeout_s
         self.frames = 0
@@ -56,7 +81,7 @@ class Recorder:
     def camera(self, pos, rpy):
         self.gz.set_poses([(CAMERA, tuple(pos), rpy_to_quat(*rpy))])
 
-    def capture(self) -> bool:
+    def capture(self, sim_t: float | None = None) -> bool:
         self._new.clear()
         self.gz.control(multi_step=self.steps)
         if not self._new.wait(self.timeout):
@@ -68,14 +93,22 @@ class Recorder:
         w, h, step, data = img
         if (w, h) != (self.w, self.h):
             return False
-        stdin.write(image_rgb(w, h, step, data))
+        rgb = image_rgb(w, h, step, data)
+        stdin.write(rgb)
         self.frames += 1
+        if self.frames_dir is not None and self._index is not None and (self.frames - 1) % self.frames_every == 0:
+            self.saved += 1
+            name = f"f_{self.saved:05d}.png"
+            (self.frames_dir / name).write_bytes(png_rgb(w, h, rgb))
+            self._index.write(f"{name},{self.frames},{'' if sim_t is None else f'{sim_t:.2f}'}\n")
         return True
 
     def close(self):
         if self.ff.stdin:
             self.ff.stdin.close()
         self.ff.wait()
+        if self._index is not None:
+            self._index.close()
         try:
             self.gz.remove(CAMERA)
         except Exception:  # noqa: BLE001

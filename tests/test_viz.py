@@ -20,7 +20,7 @@ sys.path.insert(0, str(ROOT))
 from swarm_sim.gz.live import GzLiveTap, VersionStream, decode, encode  # noqa: E402
 from swarm_sim.gz.models import (camera_rig_sdf, drone_marker_sdf, follow_pose, look_at,  # noqa: E402
                                  overview_pose, rpy_to_quat)
-from swarm_sim.gz.record import ffmpeg_cmd, image_rgb  # noqa: E402
+from swarm_sim.gz.record import ffmpeg_cmd, image_rgb, png_rgb  # noqa: E402
 from swarm_sim.gz.transport import parse_clock_text  # noqa: E402
 from swarm_sim.gz.view import PARK_Z, GzView, RecordingClient, ViewOptions, frame_markers  # noqa: E402
 from swarm_sim.osm import PX4_GZ_SYSTEMS, Airspace, Building, Hub, NoFly, world_sdf  # noqa: E402
@@ -311,6 +311,25 @@ def test_image_rgb_strips_row_padding():
     assert image_rgb(w, h, 9, bytes(18)) == bytes(18)
     cmd = ffmpeg_cmd("o.mp4", 640, 360, 10)
     assert cmd[cmd.index("-s") + 1] == "640x360" and cmd[-1] == "o.mp4"
+
+
+def test_png_rgb_roundtrip():
+    import io
+    import zlib as _z
+    w, h = 4, 3
+    rgb = bytes((i * 7) % 256 for i in range(w * h * 3))
+    png = png_rgb(w, h, rgb)
+    assert png[:8] == b"\x89PNG\r\n\x1a\n" and png.endswith(b"IEND\xaeB`\x82")
+    pos, idat = 8, b""
+    while pos < len(png):                              # walk the chunks, check each CRC
+        n = int.from_bytes(png[pos:pos + 4], "big")
+        tag, body = png[pos + 4:pos + 8], png[pos + 8:pos + 8 + n]
+        assert int.from_bytes(png[pos + 8 + n:pos + 12 + n], "big") == _z.crc32(tag + body)
+        idat += body if tag == b"IDAT" else b""
+        pos += 12 + n
+    raw = _z.decompress(idat)
+    rows = [raw[r * (1 + w * 3) + 1:(r + 1) * (1 + w * 3)] for r in range(h)]
+    assert io.BytesIO(b"".join(rows)).read() == rgb
 
 
 def test_parse_clock_text():
