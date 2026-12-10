@@ -73,6 +73,19 @@ python scripts/run_tier_a.py --world data/worlds/redlands --policy orca --schedu
 python scripts/gis_workflow.py runs/redlands_orca-fcfs_s1_x1 --basemap
 ```
 
+All of that in one command, for a new city (`scripts/new_city.py`):
+
+```bash
+python scripts/new_city.py --name my_city --bbox S W N E          # fetch, suggest hubs, then STOP
+# look at data/worlds/my_city/hub_candidates.png, edit configs/hubs_my_city.yaml if a spot is wrong, then:
+python scripts/new_city.py --name my_city --from world            # world, Tier A (baseline and ORCA+FCFS), GIS, imagery
+```
+
+It stops at the first failing step and prints the command to carry on from there (`--from STEP`). `--osm FILE` uses a
+downloaded extract (Overpass is often busy), `--seeds 1 2 3` and `--rate-scale` set the runs, `--no-basemap` skips the
+OpenStreetMap tile layer. The suggested hubs only know about buildings and no-fly zones, which is why it stops for a
+look. The PX4 flight (Docker) and the Cesium viewer are not run; the commands are printed at the end.
+
 `--zones tracts.gpkg --zone-field GEOID` summarises traffic by any polygon layer (Census block groups, council
 districts, school zones) instead of the hub Thiessen areas. The zone totals gain flight km per km2, requests and
 rejection rate, and, with eight or more zones, the Spearman correlation of traffic density with each numeric column
