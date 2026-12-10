@@ -25,7 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from swarm_sim.gz.view import GzView, RecordingClient, ViewOptions  # noqa: E402
-from swarm_sim.osm import Airspace, world_sdf  # noqa: E402
+from swarm_sim.osm import Airspace, imagery_path, world_sdf  # noqa: E402
 from swarm_sim.viz.scene import Scene  # noqa: E402
 
 ap = argparse.ArgumentParser()
@@ -93,7 +93,11 @@ else:
     from swarm_sim.gz import launch
     from swarm_sim.gz.transport import Gz
     if args.launch:
-        if not world_path.exists():
+        photo = imagery_path(air.name, args.world.parent if args.world else args.world_dir)
+        if photo is not None:                    # textured ground: written here, where the photo's path is valid
+            world_path = world_path.with_name("world_textured.sdf")
+            world_path.write_text(world_sdf(air, imagery=photo))
+        elif not world_path.exists():
             world_path.write_text(world_sdf(air))
         procs = launch.start(world_path, air.name, run=not args.record, gui=args.gui,
                              logdir=(args.run or Path("/tmp")) / "gz_logs" if not args.live else Path("/tmp/gz_view"))

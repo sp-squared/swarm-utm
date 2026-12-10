@@ -378,16 +378,40 @@ def _gz_system(name: str) -> str:
             if body else f'    <plugin filename="gz-sim-{lib}-system" name="gz::sim::systems::{name}"/>\n')
 
 
+def ground_extent(air: Airspace) -> tuple[float, float, float]:
+    """(cx, cy, size) of the square ground plane in the world: the airspace bounds plus 200 m each side."""
+    xmin, ymin, xmax, ymax = air.bounds
+    return (xmin + xmax) / 2, (ymin + ymax) / 2, max(xmax - xmin, ymax - ymin) + 400
+
+
+def imagery_path(name: str, worlds_dir: str | Path | None = None) -> Path | None:
+    """data/worlds/<name>/imagery/ground.png if `scripts/fetch_imagery.py` has made it, else None."""
+    root = Path(worlds_dir) if worlds_dir else Path(__file__).resolve().parents[1] / "data/worlds"
+    p = root / name / "imagery" / "ground.png"
+    return p if p.exists() else None
+
+
+def _ground_material(imagery: str | Path | None, rgb=(0.42, 0.5, 0.35)) -> str:
+    if imagery is None:
+        return _material(rgb)
+    uri = Path(imagery).resolve().as_uri()
+    return (f"<material><ambient>1 1 1 1</ambient><diffuse>1 1 1 1</diffuse><specular>0 0 0 1</specular>"
+            f"<pbr><metal><albedo_map>{uri}</albedo_map><roughness>1</roughness><metalness>0</metalness></metal></pbr>"
+            f"</material>")
+
+
 def world_sdf(air: Airspace, building_geometry: str = "polyline", road_width_m: float = 6.0,
-              max_roads: int = 2000, px4: bool = False, real_time_factor: float = 1.0) -> str:
+              max_roads: int = 2000, px4: bool = False, real_time_factor: float = 1.0,
+              imagery: str | Path | None = None) -> str:
     """Gazebo world. Buildings carry collision geometry so PX4 vehicles can actually hit them.
 
     px4=False: the viewing world (Jetty or Harmonic): rendering, sensors, kinematic markers (scripts/gz_view.py).
     px4=True: the Tier B world for PX4 SITL in Gazebo Harmonic (swarm_sim/twin/px4_gz.py): PX4's full system
-    list, ODE at 250 Hz (PX4's lockstep rate), the magnetic field and atmosphere its sensors read."""
-    xmin, ymin, xmax, ymax = air.bounds
-    size = max(xmax - xmin, ymax - ymin) + 400
-    cx, cy = (xmin + xmax) / 2, (ymin + ymax) / 2
+    list, ODE at 250 Hz (PX4's lockstep rate), the magnetic field and atmosphere its sensors read.
+
+    imagery: a PNG covering the ground square (`ground_extent`, north up) that textures the ground; the road strips
+    are then left out because the photo already shows the streets (`scripts/fetch_imagery.py`)."""
+    cx, cy, size = ground_extent(air)
     parts = []
     for b in air.buildings:
         parts.append(_building_visual(b, building_geometry))
@@ -402,7 +426,7 @@ def world_sdf(air: Airspace, building_geometry: str = "polyline", road_width_m: 
             road_vis.append(f"""
         <visual name="r{n_seg}"><pose>{_pose((x0 + x1) / 2, (y0 + y1) / 2, 0.02, math.atan2(y1 - y0, x1 - x0))}</pose>
           <geometry><box><size>{L + road_width_m * 0.5:.3f} {road_width_m} 0.02</size></box></geometry>{_material((0.25, 0.25, 0.27))}</visual>""")
-    if road_vis:
+    if road_vis and imagery is None:
         parts.append(f"""
     <model name="roads"><static>true</static><link name="link">{''.join(road_vis)}
       </link></model>""")
@@ -447,7 +471,7 @@ def world_sdf(air: Airspace, building_geometry: str = "polyline", road_width_m: 
       <diffuse>0.85 0.85 0.8 1</diffuse><specular>0.2 0.2 0.2 1</specular><direction>-0.4 0.25 -0.9</direction></light>
     <model name="ground"><static>true</static><pose>{_pose(cx, cy, 0)}</pose>
       <link name="link">
-        <visual name="v"><geometry><plane><normal>0 0 1</normal><size>{size:.1f} {size:.1f}</size></plane></geometry>{_material((0.42, 0.5, 0.35))}</visual>
+        <visual name="v"><geometry><plane><normal>0 0 1</normal><size>{size:.1f} {size:.1f}</size></plane></geometry>{_ground_material(imagery)}</visual>
         <collision name="c"><geometry><plane><normal>0 0 1</normal><size>{size:.1f} {size:.1f}</size></plane></geometry></collision>
       </link>
     </model>{''.join(parts)}

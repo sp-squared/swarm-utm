@@ -313,6 +313,28 @@ def test_image_rgb_strips_row_padding():
     assert cmd[cmd.index("-s") + 1] == "640x360" and cmd[-1] == "o.mp4"
 
 
+def test_world_sdf_with_imagery(tiny_air, tmp_path):
+    img = tmp_path / "ground.png"
+    img.write_bytes(png_rgb(2, 2, bytes(12)))
+    plain = ET.fromstring(world_sdf(tiny_air)).find("world")
+    tex = ET.fromstring(world_sdf(tiny_air, imagery=img)).find("world")
+    ground = tex.find("model[@name='ground']")
+    assert ground.find(".//albedo_map").text == img.resolve().as_uri()
+    assert plain.find("model[@name='ground']").find(".//albedo_map") is None
+    assert tex.find("model[@name='roads']") is None                  # the photo shows the streets
+
+
+def test_imagery_path_and_extent(tiny_air, tmp_path):
+    from swarm_sim.osm import ground_extent, imagery_path
+    assert imagery_path("x", tmp_path) is None
+    (tmp_path / "x" / "imagery").mkdir(parents=True)
+    (tmp_path / "x/imagery/ground.png").write_bytes(b"x")
+    assert imagery_path("x", tmp_path) == tmp_path / "x/imagery/ground.png"
+    cx, cy, size = ground_extent(tiny_air)
+    xmin, ymin, xmax, ymax = tiny_air.bounds
+    assert size == max(xmax - xmin, ymax - ymin) + 400 and (cx, cy) == ((xmin + xmax) / 2, (ymin + ymax) / 2)
+
+
 def test_png_rgb_roundtrip():
     import io
     import zlib as _z

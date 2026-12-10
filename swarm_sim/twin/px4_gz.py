@@ -30,7 +30,7 @@ import time
 from pathlib import Path
 
 from ..missions import Mission
-from ..osm import Airspace, world_sdf
+from ..osm import Airspace, imagery_path, world_sdf
 from ..sim import SimParams
 from ..vehicle import VehicleParams
 from .px4 import Px4Plant, px4_root
@@ -89,7 +89,7 @@ class Px4GzPlant(Px4Plant):
         subprocess.run(["pkill", "-x", "px4"], check=False)
         self.workdir.mkdir(parents=True, exist_ok=True)
         wpath = self.workdir / f"{self.world}.sdf"
-        wpath.write_text(world_sdf(self.air, px4=True, real_time_factor=self.speed))
+        wpath.write_text(world_sdf(self.air, px4=True, real_time_factor=self.speed, imagery=imagery_path(self.world)))
         self.gz_procs = launch.start(wpath, self.world, run=True, gui=self.gui, env=self.gz_env, logdir=self.workdir)
         self.clock = GzClock(self.world, self._on_clock)
         t0 = time.monotonic()

@@ -150,6 +150,24 @@ first marker had id 0. Ids now start at 1, and the GUI shows one line per drone 
 On Windows, set the GUI variables in PowerShell, not MSYS2/Git Bash: those shells rewrite `/run/...` values
 into Windows paths (`C:\Program Files\Git\run/...`) and Docker cannot mount them.
 
+## Aerial imagery on the ground (`scripts/fetch_imagery.py`)
+
+Draws the real streets and roofs under the vehicles, for videos and demos. It changes the picture only: no
+simulation, scheduler or audit reads it.
+
+```bash
+python scripts/fetch_imagery.py --world data/worlds/redlands_downtown          # USGS NAIP (public domain), 2048 px
+# open data/worlds/redlands_downtown/imagery/check.png: the OSM buildings (red) must sit on the photo
+docker compose -f docker/compose.yaml run --rm gz python3 scripts/gz_view.py runs_twin/<run> --launch \
+  --camera overview --record /tmp/first.mp4 --start 61 --end 63 --frames-dir runs_twin/<run>/frames_check
+```
+
+The last command renders two seconds; compare the first PNG with `data/worlds/<name>/preview.png` (north up). If the
+photo is mirrored or rotated in Gazebo, rerun `fetch_imagery.py` with `--flip-x`, `--flip-y` or `--rotate 90`. Once
+`imagery/ground.png` exists, `gz_view.py` (it writes `world_textured.sdf` in the container) and the PX4 world
+(`px4gz`) use it; `--remove` goes back to the green ground. The road strips are left out of a textured world
+because the photo shows the streets. Credit: imagery USGS NAIP, map data (c) OpenStreetMap contributors.
+
 ## Limits
 
 * Recorded video has no intent boxes (camera sensors do not render GUI markers).
