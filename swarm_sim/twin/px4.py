@@ -44,6 +44,10 @@ def px4_root() -> Path:
                             "`make px4_sitl_default` (Docker: service px4)")
 
 
+REARM_MAX_ALT_M = 1.0     # disarmed this close to the pad and never airborne: re-arm, do not give up
+REARM_TRIES = 3
+HEARTBEAT_S = 30.0
+DISARM_LANDED_S = 5.0     # disarmed this long, low, and PX4 still says in-air: it has landed (or crashed) there
 LOST_MIN_ALT_M = 3.0      # a disarm higher than this above the pad is a loss, not a touchdown
 
 
@@ -79,6 +83,7 @@ class Px4Plant(Plant):
         self.faults = [dict(f) for f in faults]
         self.fault_log: list = []
         self.lost: list = []                       # vehicles PX4 disarmed in the air
+        self.beat: dict[int, float] = {}
         self.tilt: list = []                           # (t, vid, tilt deg) while flying
         self.speed, self.rate_hz, self.sp_hz = speed_factor, rate_hz, setpoint_hz
         self.workdir, self.model, self.log = Path(workdir), model, log
@@ -201,9 +206,14 @@ class Px4Plant(Plant):
         async for s in d.core.connection_state():
             if s.is_connected:
                 break
+        t0, last = time.time(), time.time()
         async for h in d.telemetry.health():
             if h.is_local_position_ok and h.is_home_position_ok and h.is_armable:
                 break
+            if time.time() - last >= 15.0:
+                last = time.time()
+                self.log(f"PX4 plant: vehicle {k} not yet armable after {time.time() - t0:.0f} s "
+                         f"(local position {h.is_local_position_ok}, home {h.is_home_position_ok}, armable {h.is_armable})")
         await d.telemetry.set_rate_position_velocity_ned(self.rate_hz)
         await d.telemetry.set_rate_odometry(self.rate_hz)
         try:
@@ -281,7 +291,7 @@ class Px4Plant(Plant):
 
     async def _vehicle(self, k: int, d):
         from mavsdk.offboard import VelocityNedYaw
-        latest = {"pv": None, "t": None, "in_air": False, "tilt": None, "armed": False, "was_armed": False}
+        latest = {"pv": None, "t": None, "in_air": False, "tilt": None, "armed": False, "was_armed": False, "was_air": False}
 
         async def odo():
             async for o in d.telemetry.odometry():
@@ -300,6 +310,7 @@ class Px4Plant(Plant):
         async def air():
             async for a in d.telemetry.in_air():
                 latest["in_air"] = a
+                latest["was_air"] = latest["was_air"] or bool(a)
 
         async def arm_stream():
             try:
@@ -352,6 +363,7 @@ class Px4Plant(Plant):
             ver = self.route_ver[k]
             m = self.missions[k]
         wi, hold_until = 0, -1.0
+        rearms = 0
         period = 1.0 / self.sp_hz / self.speed
         last_tx = -1.0
         while True:
@@ -362,9 +374,23 @@ class Px4Plant(Plant):
             t = latest["t"]
             p, v = enu()
             if self._disarmed_in_air(latest, p, pad):
+                if (not latest["was_air"] and p[2] - pad[2] < REARM_MAX_ALT_M and rearms < REARM_TRIES):
+                    # PX4 auto-disarms a vehicle that waits on the pad too long: arm it again and go on
+                    rearms += 1
+                    self.log(f"PX4 plant: vehicle {k} disarmed on the pad at t={t:.1f} s, re-arming ({rearms}/{REARM_TRIES})")
+                    try:
+                        await d.action.arm()
+                        await d.offboard.set_velocity_ned(VelocityNedYaw(0, 0, 0, 0))
+                        await d.offboard.start()
+                        latest["armed"] = True
+                        await asyncio.sleep(0.5)                # let the armed stream catch up
+                        continue
+                    except Exception as e:  # noqa: BLE001
+                        self.log(f"PX4 plant: vehicle {k} re-arm failed: {e}")
                 await self._lose(k, t, p, wi, ver, "disarmed in flight (failsafe or fault)", m)
                 await self._end_streams(tasks)
                 return
+            self._beat(k, t, p, latest, "flying", wi)
             if self.faults:
                 await self._fire_faults(d, k, t)
             wi, hold_until, _adv = follow(m, wi, hold_until, p, t, self.sp)
@@ -374,7 +400,7 @@ class Px4Plant(Plant):
                 break
             w = m.waypoints[wi]
             cmd = _guidance(p, (w.x, w.y, w.z), self.vp)
-            await d.offboard.set_velocity_ned(VelocityNedYaw(cmd[1], cmd[0], -cmd[2], 0.0))
+            await self._call(k, "velocity setpoint", d.offboard.set_velocity_ned(VelocityNedYaw(cmd[1], cmd[0], -cmd[2], 0.0)), 5.0)
             if t - last_tx >= 1.0 / self.rate_hz - 1e-6:
                 last_tx = t
                 self.q.put(Telemetry(k, t, p, v, "flying", wi, hold_until, int(ver)))
@@ -383,11 +409,19 @@ class Px4Plant(Plant):
                 self.last_pos[k] = p
             await asyncio.sleep(period)
         # final approach: PX4 LAND mode
-        await d.offboard.stop()
-        await d.action.land()
+        await self._call(k, "offboard stop", d.offboard.stop())
+        await self._call(k, "land command", d.action.land())
+        off_since = None
         while latest["in_air"]:
             p, v = enu()
             t = latest["t"]
+            self._beat(k, t, p, latest, "landing", len(m.waypoints) - 1)
+            if latest["was_armed"] and not latest["armed"]:
+                off_since = t if off_since is None else off_since
+                if t - off_since >= DISARM_LANDED_S and p[2] - pad[2] <= LOST_MIN_ALT_M:
+                    self.log(f"PX4 plant: vehicle {k} disarmed {t - off_since:.0f} s ago {p[2] - pad[2]:.1f} m above its pad "
+                             "while PX4 still reports in-air: treating it as landed")
+                    break
             if self._disarmed_in_air(latest, p, pad, landing=True):
                 await self._lose(k, t, p, len(m.waypoints) - 1, ver, "disarmed during landing", m)
                 await self._end_streams(tasks)
@@ -405,6 +439,21 @@ class Px4Plant(Plant):
             self.state[k] = "landed"
             self.last_pos[k] = p
         await self._end_streams(tasks)
+
+    async def _call(self, k, what, coro, timeout=10.0):
+        """A MAVSDK call that must not freeze the vehicle's loop: on a time-out or an error, log it and go on."""
+        try:
+            return await asyncio.wait_for(coro, timeout)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"PX4 plant: vehicle {k} {what} failed ({type(e).__name__}: {e})")
+            return None
+
+    def _beat(self, k, t, p, latest, phase, wi):
+        """One status line per vehicle every HEARTBEAT_S of plant time: where each vehicle's loop is."""
+        if t - self.beat.get(k, -1e9) >= HEARTBEAT_S:
+            self.beat[k] = t
+            self.log(f"PX4 plant: t={t:7.1f} vehicle {k} {phase} wp {wi} alt {p[2] - self.origin[k][2]:5.1f} m "
+                     f"armed={latest['armed']} in_air={latest['in_air']}")
 
     @staticmethod
     def _disarmed_in_air(latest, p, pad, landing=False) -> bool:

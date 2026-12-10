@@ -134,3 +134,10 @@ If PX4 disarms a vehicle while it is at any height before its final approach (or
 reports it `lost`: a terminal state, like `landed`. The twin withdraws its intents (versions are closed), drops it
 from the conformance monitor and carries on with the others, and the run no longer waits for it. Lost vehicles are
 listed in `report.json` under `lost` and `plant_truth.lost`, and the plant logs a `LOST` line.
+
+A vehicle that PX4 disarms on its pad before it has ever left the ground (PX4 auto-disarms a vehicle that waits too
+long to take off) is re-armed, up to three times, rather than reported lost.
+
+Each vehicle logs a status line every 30 s of plant time (phase, waypoint, height, armed, in-air) and every MAVSDK
+call in the flight loop has a time-out, so a vehicle that PX4 has stopped answering shows up in the console instead of
+freezing the run. A vehicle waiting for PX4 to report it armable logs why every 15 s.
