@@ -62,6 +62,7 @@ class Frame:
     t: float
     vehicles: dict[int, VehicleView] = field(default_factory=dict)
     truth: dict[int, np.ndarray] = field(default_factory=dict)
+    lean: dict[int, np.ndarray] = field(default_factory=dict)       # unit thrust direction ENU (PX4 plants), for drawing the tilt
     predicted: dict[float, dict[int, np.ndarray]] = field(default_factory=dict)   # horizon s -> vid -> pos
     intents: list[IntentView] = field(default_factory=list)
     events: list[Event] = field(default_factory=list)
@@ -136,6 +137,7 @@ class Scene:
         gap = 2.5 / state_hz
         self.est = _Tracks(gap, 1.5 / state_hz)
         self.tru = _Tracks(gap, 1.5 / state_hz)
+        self.att = _Tracks(2.0, 1.0)
         self.preds: list[tuple[float, dict]] = []
         self.events: list[Event] = []
         self.versions: dict[tuple, dict] = {}
@@ -154,6 +156,10 @@ class Scene:
         elif topic == "/plant/truth":
             for k, p in msg["vehicles"].items():
                 self.tru.add(int(k), t, p)
+        elif topic == "/twin/telemetry":
+            for z in msg.get("samples", []):
+                if "lean" in z and z["state"] == "flying":
+                    self.att.add(int(z["vid"]), z["t"], z["lean"])
         elif topic == "/twin/prediction":
             pos = {float(h): {int(k): np.asarray(p, float) for k, p in d.items()} for h, d in msg.get("pos", {}).items()}
             self.preds.append((t, pos))
@@ -176,7 +182,7 @@ class Scene:
         logf = run / "twin_log.mcap"
         if not logf.exists():
             logf = run / "twin_log.jsonl"
-        for topic, t, msg in read_log(logf, ["/twin/state", "/plant/truth", "/twin/prediction", *EVENT_TOPICS]):
+        for topic, t, msg in read_log(logf, ["/twin/state", "/plant/truth", "/twin/telemetry", "/twin/prediction", *EVENT_TOPICS]):
             sc.feed(topic, t, msg)
         sc.events.sort(key=lambda e: e.t)
         return sc
@@ -208,6 +214,7 @@ class Scene:
         for vid, (p, v, ok) in self.est.sample(t).items():
             f.vehicles[vid] = VehicleView(vid, p, v, ok)
         f.truth = {vid: p for vid, (p, _v, _c) in self.tru.sample(t).items()}
+        f.lean = {vid: p for vid, (p, _v, _c) in self.att.sample(t).items()}
         i = bisect.bisect_right([p[0] for p in self.preds], t) - 1
         if i >= 0 and t - self.preds[i][0] <= 15.0:
             f.predicted = self.preds[i][1]

@@ -114,3 +114,17 @@ account: read them before sharing recordings or a public page. Do not cache or d
 The Quality menu sets the resolution scale and tile detail (low: 0.6 x, screen-space error 32). Close other
 GPU-heavy windows, and use the chase or overview camera in the "low" setting first; the photorealistic tiles are
 the costly part, the drones and boxes are not.
+
+## Drone model
+
+Drones are drawn as a small quadrotor (body, crossed arms, motors, translucent rotors, skids, an orange nose marker),
+built in the page as a glTF, green while conforming and red when not. "Drone span" is the rotor-tip-to-rotor-tip width
+in metres: 6 m (the default) is easy to see from a distance, 0.75 m is a real x500. Untick "drone model" for the old
+flat box. If the nose does not point along the direction of travel, open the page with `?noseyaw=90` (or 180, -90).
+
+The rotors spin (neighbours in opposite directions) and the drone tilts. For PX4 runs the tilt is the autopilot's own
+attitude, logged with each telemetry sample (`lean`: the unit thrust direction in ENU), so a vehicle leaning into a steady
+wind shows it even when its position tracking is perfect. Runs without it (Tier A) lean with the acceleration implied by
+the velocity changes. Untick "tilt with thrust" to keep the drone level. If the rotors do not turn about the vertical
+axis, open the page with `?spinaxis=x` or `?spinaxis=z`.
+

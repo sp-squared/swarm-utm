@@ -523,3 +523,45 @@ def test_px4_plant_spots_a_released_vehicle_that_never_arms_or_never_lifts_off()
     assert "did not take off" in f(armed, 200.0, 100.0, 0.5)
     assert f(armed, 200.0, 100.0, 30.0) is None                      # it is climbing
     assert f(air_, 400.0, 100.0, 0.0) is None                        # has flown: other checks apply
+
+
+# ------------------------------------------------------------------ attitude for the viewer
+def test_lean_enu_points_the_thrust_the_way_the_vehicle_is_pushed():
+    from swarm_sim.twin.px4 import lean_enu
+    assert np.allclose(lean_enu(0, 0, 0), [0, 0, 1])                       # level: straight up
+    n = lean_enu(0, -20, 0)                                                # nose down, facing north: thrust leans north
+    assert n[1] > 0.3 and abs(n[0]) < 1e-9 and abs(np.linalg.norm(n) - 1) < 1e-9
+    e = lean_enu(0, -20, 90)                                               # nose down, facing east: leans east
+    assert e[0] > 0.3 and abs(e[1]) < 1e-9
+    r = lean_enu(20, 0, 0)                                                 # right wing down, facing north: leans east
+    assert r[0] > 0.3 and abs(r[1]) < 1e-9
+
+
+def test_attitude_reaches_the_cesium_frame():
+    from swarm_sim.cesium.protocol import frame_msg
+    from swarm_sim.viz.scene import Frame, Scene, VehicleView
+    sc = Scene()
+    sc.feed("/twin/telemetry", 10.0, {"samples": [{"vid": 3, "t": 10.0, "state": "flying", "lean": [0.0, 0.34, 0.94]}]})
+    sc.feed("/twin/telemetry", 10.2, {"samples": [{"vid": 3, "t": 10.2, "state": "flying", "lean": [0.0, 0.34, 0.94]}]})
+    sc.feed("/twin/state", 10.0, {"vehicles": {"3": {"pos": [0, 0, 30], "conforming": True}}})
+    sc.feed("/twin/state", 11.0, {"vehicles": {"3": {"pos": [5, 0, 30], "conforming": True}}})
+    f = sc.frame(10.1)
+    assert 3 in f.lean and abs(f.lean[3][1] - 0.34) < 1e-6
+    m = frame_msg(f)
+    assert m["veh"][0]["lean"][2] > 0.9
+    plain = Frame(0.0, {1: VehicleView(1, np.zeros(3), np.zeros(3), True)})
+    assert "lean" not in frame_msg(plain)["veh"][0]                       # Tier A runs have none: the page uses acceleration
+
+
+def test_px4_logs_are_copied_out_of_the_work_directory(tmp_path):
+    from swarm_sim.twin.px4 import save_px4_logs
+    for k in (0, 1):
+        d = tmp_path / "work" / f"instance_{k}"
+        (d / "log" / "2026-12-10").mkdir(parents=True)
+        (d / "out.log").write_text(f"console {k}")
+        (d / "log" / "2026-12-10" / "16_59_27.ulg").write_bytes(b"ulg")
+    done = save_px4_logs(tmp_path / "work", tmp_path / "run")
+    assert sorted(done) == ["instance_0_2026-12-10_16_59_27.ulg", "instance_0_out.log",
+                            "instance_1_2026-12-10_16_59_27.ulg", "instance_1_out.log"]
+    assert (tmp_path / "run" / "px4_logs" / "instance_1_out.log").read_text() == "console 1"
+    assert save_px4_logs(tmp_path / "nothing", tmp_path / "run2") == []

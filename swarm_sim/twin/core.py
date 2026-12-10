@@ -158,6 +158,8 @@ class DigitalTwin:
             frame.append({"vid": z.vid, "t": round(z.t, 3), "pos": [round(float(v), 3) for v in z.pos],
                           "vel": [round(float(v), 3) for v in z.vel], "state": z.state, "wp_idx": z.wp_idx,
                           "hold_until": round(z.hold_until, 2), "route_ver": z.route_ver})
+            if z.lean is not None:
+                frame[-1]["lean"] = [round(float(v), 3) for v in z.lean]
             if z.state == "flying" and self.status.get(z.vid) == "waiting":
                 self.status[z.vid] = "flying"
             if (z.state == "flying" and z.vid in self.routes and z.vid not in self.liftoff

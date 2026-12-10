@@ -36,6 +36,7 @@ class Telemetry:
     wp_idx: int                   # active waypoint of the current route (mission progress)
     hold_until: float             # end of the current hold, -1 if not holding
     route_ver: int = 1            # route version the progress fields refer to (1 = as dispatched, +1 per replan)
+    lean: np.ndarray | None = None  # unit thrust direction, ENU (the autopilot's attitude, PX4 plants only): for drawing
 
 
 class Plant:

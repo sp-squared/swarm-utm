@@ -3,7 +3,7 @@ z up above the ground at the world origin, metres); the page places them with an
 origin, so no projection happens here.
 
 hello  once per connection: world name, origin lat/lon, hubs, no-fly volumes, time span, mode
-frame  every tick: t and per vehicle {id, p, v, yaw, ok}; optionally predictions; events since the last frame
+frame  every tick: t and per vehicle {id, p, v, yaw, ok, lean?}; optionally predictions; events since the last frame
 boxes  about once a second: the intent boxes in force (lo corner, size, certified, phase)
 """
 from __future__ import annotations
@@ -49,6 +49,10 @@ def frame_msg(f: Frame, predictions: bool = True) -> dict:
         yaw = yaw_of(v.vel)
         veh.append({"id": vid, "p": _r(pos), "v": _r(v.vel), "yaw": None if yaw is None else round(yaw, 3),
                     "ok": bool(v.conforming)})
+        if vid in f.lean:
+            n = float(np.linalg.norm(f.lean[vid]))
+            if n > 1e-6:
+                veh[-1]["lean"] = _r(f.lean[vid] / n, 3)
     for vid, pos in sorted(f.truth.items()):            # truth without an estimate yet (first seconds)
         if vid not in f.vehicles:
             veh.append({"id": vid, "p": _r(pos), "v": [0, 0, 0], "yaw": None, "ok": True})

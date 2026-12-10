@@ -190,7 +190,8 @@ else:
     for _topic, _t, msg in read_log(args.replay, ["/twin/telemetry"]):
         for s in msg["samples"]:
             frames.setdefault(s["t"], []).append(Telemetry(s["vid"], s["t"], np.array(s["pos"]), np.array(s["vel"]),
-                                                           s["state"], s["wp_idx"], s["hold_until"], s.get("route_ver", 1)))
+                                                           s["state"], s["wp_idx"], s["hold_until"], s.get("route_ver", 1),
+                                                           np.array(s["lean"]) if "lean" in s else None))
     plant = ReplayPlant(sorted(frames.items()), sp.dt)
     tp = replace(tp, replan=False)                 # shadow mode: the past cannot be changed
     max_t = max(frames) + 1.0
@@ -244,6 +245,12 @@ finally:
     log.close()
     if args.plant in ("px4", "px4gz"):
         plant.close()
+        try:
+            from swarm_sim.twin.px4 import save_px4_logs
+            saved = save_px4_logs(plant.workdir, out)
+            print(f"PX4 logs: {len(saved)} file(s) kept in {out / 'px4_logs'}")
+        except Exception as e:  # noqa: BLE001 - the logs are a convenience, never a reason to fail the run
+            print(f"PX4 logs not saved: {e}")
 
 rep |= {"world": air.name, "seed": seed, "rate_scale": args.rate_scale, "policy": args.policy, "log": log.file.name,
         "mode": {"replan": tp.replan, "calibrate": tp.calibrate, "strategic": tp.strategic, "plant": plant_name,

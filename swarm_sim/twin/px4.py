@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import threading
 import time
+from typing import Any
 from pathlib import Path
 
 import numpy as np
@@ -58,6 +59,32 @@ def tilt_deg(roll_deg: float, pitch_deg: float) -> float:
     """Angle between the vehicle's up axis and vertical, from its roll and pitch."""
     c = math.cos(math.radians(roll_deg)) * math.cos(math.radians(pitch_deg))
     return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def save_px4_logs(workdir, dest, max_mb: float = 60.0) -> list[str]:
+    """Copy each instance's console log and flight log (.ulg) out of the work directory, which is lost when a
+    container ends: they are the evidence when a vehicle does not take off or is disarmed. Returns the files written."""
+    import shutil
+    wd, out = Path(workdir), Path(dest) / "px4_logs"
+    done: list[str] = []
+    for inst in sorted(wd.glob("instance_*")):
+        files = [inst / "out.log", *sorted(inst.glob("log/**/*.ulg"))]
+        for f in files:
+            if f.is_file() and f.stat().st_size <= max_mb * 1e6:
+                out.mkdir(parents=True, exist_ok=True)
+                name = f"{inst.name}_{f.name}" if f.name == "out.log" else f"{inst.name}_{f.parent.name}_{f.name}"
+                shutil.copyfile(f, out / name)
+                done.append(name)
+    return done
+
+
+def lean_enu(roll_deg: float, pitch_deg: float, yaw_deg: float) -> np.ndarray:
+    """Unit thrust direction in ENU from PX4's attitude (NED, ZYX Euler angles): straight up when level, leaning
+    towards the direction the vehicle is being pushed to. It is what the viewer needs to draw the vehicle tilted."""
+    r, p, y = (math.radians(a) for a in (roll_deg, pitch_deg, yaw_deg))
+    zn = math.cos(y) * math.sin(p) * math.cos(r) + math.sin(y) * math.sin(r)       # body z axis (down) in NED
+    ze = math.sin(y) * math.sin(p) * math.cos(r) - math.cos(y) * math.sin(r)
+    return np.array([-ze, -zn, math.cos(p) * math.cos(r)])
 
 
 def tilt_summary(samples) -> dict:
@@ -294,7 +321,7 @@ class Px4Plant(Plant):
 
     async def _vehicle(self, k: int, d):
         from mavsdk.offboard import VelocityNedYaw
-        latest = {"pv": None, "t": None, "in_air": False, "tilt": None, "armed": False, "was_armed": False, "was_air": False}
+        latest: dict[str, Any] = {"pv": None, "t": None, "in_air": False, "tilt": None, "armed": False, "was_armed": False, "was_air": False, "lean": None}
 
         async def odo():
             async for o in d.telemetry.odometry():
@@ -327,6 +354,7 @@ class Px4Plant(Plant):
             try:
                 async for a in d.telemetry.attitude_euler():
                     latest["tilt"] = tilt_deg(a.roll_deg, a.pitch_deg)
+                    latest["lean"] = lean_enu(a.roll_deg, a.pitch_deg, a.yaw_deg)
             except Exception:  # noqa: BLE001 - no attitude stream: no tilt statistic
                 pass
 
@@ -415,7 +443,7 @@ class Px4Plant(Plant):
             await self._call(k, "velocity setpoint", d.offboard.set_velocity_ned(VelocityNedYaw(cmd[1], cmd[0], -cmd[2], 0.0)), 5.0)
             if t - last_tx >= 1.0 / self.rate_hz - 1e-6:
                 last_tx = t
-                self.q.put(Telemetry(k, t, p, v, "flying", wi, hold_until, int(ver)))
+                self.q.put(Telemetry(k, t, p, v, "flying", wi, hold_until, int(ver), latest["lean"]))
                 self.track.append((t, k, *p))
                 self.tilt.append((t, k, latest["tilt"]))
                 self.last_pos[k] = p
@@ -440,7 +468,7 @@ class Px4Plant(Plant):
                 return
             if t - last_tx >= 1.0 / self.rate_hz - 1e-6:
                 last_tx = t
-                self.q.put(Telemetry(k, t, p, v, "flying", len(m.waypoints) - 1, -1.0, int(ver)))
+                self.q.put(Telemetry(k, t, p, v, "flying", len(m.waypoints) - 1, -1.0, int(ver), latest["lean"]))
                 self.track.append((t, k, *p))
                 self.tilt.append((t, k, latest["tilt"]))
                 self.last_pos[k] = p

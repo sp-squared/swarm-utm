@@ -39,7 +39,12 @@ let google = null, osm = null;
 const veh = new Map();         // id -> {cart, target, yaw, heading, trail[], ent, ...}
 const boxEnts = [];
 const staticEnts = [];
-let camMode = "free", camFollow = null, droneSize = 6;
+let camMode = "free", camFollow = null, droneSize = 6, droneModel = true, tiltOn = true;
+// ?noseyaw=DEG turns the model about its vertical axis if its nose does not point along the direction of travel
+const noseYaw = C.Math.toRadians(Number(new URLSearchParams(location.search).get("noseyaw")) || 0);
+// ?spinaxis=x|y|z: the axis the rotors turn about in the model's own frame (y is up in glTF)
+const SPIN_AXIS = { x: C.Cartesian3.UNIT_X, y: C.Cartesian3.UNIT_Y, z: C.Cartesian3.UNIT_Z }[new URLSearchParams(location.search).get("spinaxis") || "y"] || C.Cartesian3.UNIT_Y;
+const G = 9.81, SPIN_PER_FRAME = 1.3;
 let lastClock = null;
 const scratch = new C.Cartesian3();
 let ready = false, recording = false, stopRec = false;
@@ -144,17 +149,139 @@ function buildStatic() {
   }
 }
 
+
+// ------------------------------------------------------------------ quadrotor model
+// A small procedural glTF (no asset to download): body, crossed arms, four motors with translucent rotors, skids and an
+// orange nose marker. Units: 1 = rotor tip to rotor tip, so the entity scale is the drone's span in metres. glTF is
+// Y-up with +Z forward, which Cesium maps to up and +X (the direction of heading 0 in the entity frame).
+// QUAD-BEGIN
+function quadrotorGltf(bodyRgb) {
+  const mats = [
+    { baseColorFactor: [...bodyRgb, 1], metallicFactor: 0.1, roughnessFactor: 0.5 },                 // 0 body
+    { baseColorFactor: [0.16, 0.16, 0.18, 1], metallicFactor: 0.2, roughnessFactor: 0.6 },           // 1 arms, motors, skids
+    { baseColorFactor: [0.1, 0.1, 0.1, 0.38], metallicFactor: 0, roughnessFactor: 1 },               // 2 rotor discs
+    { baseColorFactor: [1.0, 0.55, 0.0, 1], metallicFactor: 0, roughnessFactor: 0.5 },               // 3 nose
+    { baseColorFactor: [0.05, 0.05, 0.05, 1], metallicFactor: 0, roughnessFactor: 0.8 },             // 4 blades
+  ];
+  // two meshes: the airframe (mesh 0) and one rotor (mesh 1, drawn about its own origin, so a node can spin it)
+  const prim = [0, 1].map(() => mats.map(() => ({ pos: [], nor: [], idx: [] })));
+  let cur = 0;
+  // box centred at (cx, cy, cz), half sizes (hx, hy, hz), turned by yaw about +Y
+  const box = (m, cx, cy, cz, hx, hy, hz, yaw = 0) => {
+    const P = prim[cur][m], c = Math.cos(yaw), s = Math.sin(yaw);
+    const rot = (x, y, z) => [x * c + z * s, y, -x * s + z * c];
+    const faces = [[[1, 0, 0], [0, 1, 0], [0, 0, 1]], [[-1, 0, 0], [0, 1, 0], [0, 0, -1]],
+                   [[0, 1, 0], [0, 0, 1], [1, 0, 0]], [[0, -1, 0], [0, 0, 1], [-1, 0, 0]],
+                   [[0, 0, 1], [0, 1, 0], [-1, 0, 0]], [[0, 0, -1], [0, 1, 0], [1, 0, 0]]];
+    for (const [n, u, v] of faces) {
+      const base = P.pos.length / 3;
+      for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+        const x = (n[0] + u[0] * a + v[0] * b) * hx, y = (n[1] + u[1] * a + v[1] * b) * hy, z = (n[2] + u[2] * a + v[2] * b) * hz;
+        const r = rot(x, y, z); P.pos.push(cx + r[0], cy + r[1], cz + r[2]);
+        P.nor.push(...rot(n[0], n[1], n[2]));
+      }
+      P.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+    }
+  };
+  const cyl = (m, cx, cy, cz, r, h, seg = 20) => {
+    const P = prim[cur][m];
+    for (const [yy, ny] of [[cy + h / 2, 1], [cy - h / 2, -1]]) {                                   // caps
+      const base = P.pos.length / 3;
+      P.pos.push(cx, yy, cz); P.nor.push(0, ny, 0);
+      for (let i = 0; i < seg; i++) { const a = 2 * Math.PI * i / seg; P.pos.push(cx + r * Math.cos(a), yy, cz + r * Math.sin(a)); P.nor.push(0, ny, 0); }
+      for (let i = 0; i < seg; i++) { const a = base + 1 + i, b = base + 1 + (i + 1) % seg; if (ny > 0) P.idx.push(base, b, a); else P.idx.push(base, a, b); }
+    }
+    const base = P.pos.length / 3;                                                                    // side
+    for (let i = 0; i <= seg; i++) {
+      const a = 2 * Math.PI * i / seg, x = Math.cos(a), z = Math.sin(a);
+      P.pos.push(cx + r * x, cy + h / 2, cz + r * z, cx + r * x, cy - h / 2, cz + r * z); P.nor.push(x, 0, z, x, 0, z);
+    }
+    for (let i = 0; i < seg; i++) { const a = base + 2 * i; P.idx.push(a, a + 1, a + 3, a, a + 3, a + 2); }
+  };
+  const D = 0.23, R = 0.17, ARM = Math.hypot(D, D), ROTOR_Y = 0.082;
+  box(0, 0, 0.02, 0, 0.11, 0.04, 0.11);                                                              // body
+  box(1, 0, 0.0, 0, 0.09, 0.012, 0.07);                                                              // battery pack under the body
+  box(1, 0, 0.03, 0, ARM, 0.012, 0.014, Math.PI / 4);                                                // arms
+  box(1, 0, 0.03, 0, ARM, 0.012, 0.014, -Math.PI / 4);
+  box(3, 0, 0.05, 0.13, 0.03, 0.02, 0.04);                                                           // nose marker
+  for (const sx of [-1, 1]) {
+    box(1, sx * 0.1, -0.07, 0, 0.008, 0.008, 0.16);                                                  // skids
+    for (const sz of [-1, 1]) box(1, sx * 0.1, -0.04, sz * 0.08, 0.008, 0.03, 0.008);
+  }
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) cyl(1, sx * D, 0.05, sz * D, 0.03, 0.05);      // motors
+  cur = 1;
+  cyl(2, 0, 0, 0, R, 0.004);                                                                          // rotor disc
+  box(4, 0, 0.002, 0, R, 0.003, 0.012, Math.PI / 5);                                                  // blades
+  box(4, 0, 0.002, 0, R, 0.003, 0.012, Math.PI / 5 + Math.PI / 2);
+  // pack all primitives in one buffer
+  let nBytes = 0; const parts = [];
+  prim.forEach((set, mi) => set.forEach((p, i) => {
+    if (!p.idx.length) return;
+    parts.push({ mi, i, pos: new Float32Array(p.pos), nor: new Float32Array(p.nor), idx: new Uint32Array(p.idx) });
+    nBytes += p.pos.length * 4 * 2 + p.idx.length * 4;
+  }));
+  const buf = new ArrayBuffer(nBytes), bufferViews = [], accessors = [], meshes = [{ primitives: [] }, { primitives: [] }]; let off = 0;
+  const put = (arr, target) => {
+    new (arr.constructor)(buf, off, arr.length).set(arr);
+    bufferViews.push({ buffer: 0, byteOffset: off, byteLength: arr.byteLength, target }); off += arr.byteLength;
+    return bufferViews.length - 1;
+  };
+  for (const q of parts) {
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (let k = 0; k < q.pos.length; k += 3) for (let a = 0; a < 3; a++) { mn[a] = Math.min(mn[a], q.pos[k + a]); mx[a] = Math.max(mx[a], q.pos[k + a]); }
+    const bp = put(q.pos, 34962), bn = put(q.nor, 34962), bi = put(q.idx, 34963);
+    accessors.push({ bufferView: bp, componentType: 5126, count: q.pos.length / 3, type: "VEC3", min: mn, max: mx });
+    accessors.push({ bufferView: bn, componentType: 5126, count: q.nor.length / 3, type: "VEC3" });
+    accessors.push({ bufferView: bi, componentType: 5125, count: q.idx.length, type: "SCALAR" });
+    const a = accessors.length - 3;
+    meshes[q.mi].primitives.push({ attributes: { POSITION: a, NORMAL: a + 1 }, indices: a + 2, material: q.i, mode: 4 });
+  }
+  let bin = ""; const u8 = new Uint8Array(buf);
+  for (let k = 0; k < u8.length; k += 0x8000) bin += String.fromCharCode.apply(null, u8.subarray(k, k + 0x8000));
+  const rotors = [[1, 1], [1, -1], [-1, 1], [-1, -1]].map(([sx, sz], i) => ({ name: `rotor${i}`, mesh: 1, translation: [sx * D, ROTOR_Y, sz * D] }));
+  return {
+    asset: { version: "2.0", generator: "swarm-utm" },
+    scene: 0, scenes: [{ nodes: [0] }],
+    nodes: [{ name: "quadrotor", children: [1, 2, 3, 4, 5] }, { name: "airframe", mesh: 0 }, ...rotors],
+    meshes,
+    materials: mats.map((m, i) => ({ pbrMetallicRoughness: m, doubleSided: true, alphaMode: i === 2 ? "BLEND" : "OPAQUE" })),
+    buffers: [{ byteLength: nBytes, uri: "data:application/octet-stream;base64," + btoa(bin) }], bufferViews, accessors,
+  };
+}
+// QUAD-END
+const quadUrl = (rgb) => URL.createObjectURL(new Blob([JSON.stringify(quadrotorGltf(rgb))], { type: "model/gltf+json" }));
+
 // ------------------------------------------------------------------ vehicles
 const OK = C.Color.fromCssColorString("#2ee59d"), NC = C.Color.fromCssColorString("#ff5a4f");
+const MODEL_OK = quadUrl([0.18, 0.9, 0.62]), MODEL_NC = quadUrl([1.0, 0.35, 0.31]);
 function vehicle(id) {
   let s = veh.get(id);
   if (s) return s;
-  s = { id, cart: null, target: null, yaw: null, heading: 0, ok: true, trail: [], lastTrail: null, pred: [] };
+  s = { id, cart: null, target: null, yaw: null, heading: 0, pitch: 0, roll: 0, spin: 0, lean: null, v: null, tf: null, acc: [0, 0, 0], ok: true, trail: [], lastTrail: null, pred: [] };
+  const pos = new C.CallbackProperty(() => s.cart, false);
+  // s.heading is a compass bearing (0 = north); the entity's forward axis is +x = east at heading 0, so turn by -90 degrees
+  const orient = new C.CallbackProperty(() => s.cart
+    ? C.Transforms.headingPitchRollQuaternion(s.cart, new C.HeadingPitchRoll(s.heading - Math.PI / 2 + noseYaw, tiltOn ? s.pitch : 0, tiltOn ? s.roll : 0))
+    : undefined, false);
+  // spinning rotors: neighbouring rotors turn in opposite directions, as on a real quadrotor
+  const spinAxis = SPIN_AXIS;
+  const nodeTr = {};
+  for (let i = 0; i < 4; i++) {
+    nodeTr[`rotor${i}`] = new C.NodeTransformationProperty({
+      rotation: new C.CallbackProperty(() => C.Quaternion.fromAxisAngle(spinAxis, (i === 0 || i === 3 ? 1 : -1) * s.spin), false) });
+  }
+  const scale = new C.CallbackProperty(() => droneSize / 0.8, false);       // the model is 0.8 units across its rotors
+  s.models = [[MODEL_OK, true], [MODEL_NC, false]].map(([uri, ok]) => viewer.entities.add({
+    position: pos, orientation: orient,
+    model: { uri, scale, show: new C.CallbackProperty(() => droneModel && s.ok === ok, false), shadows: C.ShadowMode.DISABLED,
+             nodeTransformations: nodeTr },
+  }));
   s.ent = viewer.entities.add({
-    position: new C.CallbackProperty(() => s.cart, false),
+    position: pos,
     orientation: new C.CallbackProperty(() => s.cart
       ? C.Transforms.headingPitchRollQuaternion(s.cart, new C.HeadingPitchRoll(s.heading, 0, 0)) : undefined, false),
-    box: { dimensions: new C.CallbackProperty(() => new C.Cartesian3(droneSize, droneSize, droneSize * 0.3), false),
+    box: { show: new C.CallbackProperty(() => !droneModel, false),
+           dimensions: new C.CallbackProperty(() => new C.Cartesian3(droneSize, droneSize, droneSize * 0.3), false),
            material: new C.ColorMaterialProperty(new C.CallbackProperty(() => (s.ok ? OK : NC), false)) },
     label: { text: `D${id}`, font: "12px sans-serif", fillColor: C.Color.WHITE, outlineColor: C.Color.BLACK, outlineWidth: 3,
       style: C.LabelStyle.FILL_AND_OUTLINE, pixelOffset: new C.Cartesian2(0, -18), disableDepthTestDistance: Number.POSITIVE_INFINITY },
@@ -174,6 +301,7 @@ function syncVisibility() {
   for (const [id, s] of veh) {
     const hideSelf = camMode === "fpv" && id === camFollow;
     s.ent.show = present.has(id) && !hideSelf;
+    for (const m of s.models) m.show = s.ent.show;
     s.predEnt.show = present.has(id);
   }
 }
@@ -184,6 +312,23 @@ function onFrame(m) {
     if (!s.cart) s.cart = C.Cartesian3.clone(s.target);
     if (v.yaw !== null) s.yaw = v.yaw;
     s.ok = v.ok;
+    s.spin += SPIN_PER_FRAME;
+    // lean: the autopilot's own thrust direction when the run has it (PX4), else what the acceleration implies
+    let L = v.lean || null;
+    if (!L) {
+      if (s.v && m.t > s.tf) {
+        const dt = m.t - s.tf, k = Math.min(1, dt / 0.8);
+        for (let a = 0; a < 3; a++) s.acc[a] += k * ((v.v[a] - s.v[a]) / dt - s.acc[a]);
+      }
+      L = [s.acc[0], s.acc[1], s.acc[2] + G];
+    }
+    s.v = v.v; s.tf = m.t;
+    const n = Math.hypot(L[0], L[1], L[2]) || 1, e = L[0] / n, nn = L[1] / n, u = Math.max(0.2, L[2] / n);
+    const sh = Math.sin(s.heading), ch = Math.cos(s.heading);        // forward (east, north) = (sin, cos) of the compass bearing
+    const wantPitch = -Math.atan2(e * sh + nn * ch, u), wantRoll = Math.atan2(e * ch - nn * sh, u);
+    const lim = C.Math.toRadians(60);
+    s.pitch += (Math.max(-lim, Math.min(lim, wantPitch)) - s.pitch) * 0.5;
+    s.roll += (Math.max(-lim, Math.min(lim, wantRoll)) - s.roll) * 0.5;
     s.speed = Math.hypot(v.v[0], v.v[1]);
     s.alt = v.p[2];
     if (!s.lastTrail || C.Cartesian3.distance(s.lastTrail, s.target) > 3) {
@@ -306,7 +451,9 @@ $("cam").onchange = () => setCamera($("cam").value);
 $("veh").onchange = () => { camFollow = Number($("veh").value); syncVisibility(); scene.requestRender(); };
 $("layers").onchange = () => setLayers($("layers").value);
 $("quality").onchange = applyQuality;
-$("dsize").onchange = () => { droneSize = Number($("dsize").value) || 6; };
+$("dsize").onchange = () => { droneSize = Number($("dsize").value) || 6; scene.requestRender(); };
+$("dtilt").onchange = () => { tiltOn = $("dtilt").checked; scene.requestRender(); };
+$("dmodel").onchange = () => { droneModel = $("dmodel").checked; scene.requestRender(); };
 $("goff").onchange = () => { offset = Number($("goff").value) || 0; if (hello) { buildStatic(); rebuildGis(); } };
 $("boxes").onchange = () => { if (!$("boxes").checked) boxEnts.forEach((e) => { e.show = false; }); };
 $("align").onclick = async () => {

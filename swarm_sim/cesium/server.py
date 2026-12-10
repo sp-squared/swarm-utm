@@ -29,7 +29,7 @@ from ..viz.scene import EVENT_TOPICS, INTENT_TOPIC, Scene, VehicleView
 from . import protocol
 
 WEB_DIR = Path(__file__).with_name("web")
-LIVE_TOPICS = ("/twin/state", "/plant/truth", "/twin/prediction", *EVENT_TOPICS)
+LIVE_TOPICS = ("/twin/state", "/plant/truth", "/twin/telemetry", "/twin/prediction", *EVENT_TOPICS)
 
 
 # ------------------------------------------------------------------ static page

@@ -145,3 +145,7 @@ freezing the run. A vehicle waiting for PX4 to report it armable logs why every 
 A released vehicle that PX4 never reports armed within 30 s, or that is armed but still below 2 m 90 s after its
 release time, is also reported lost ("never armed", "did not take off"): without this the plant counts it as flying
 until the run's time limit.
+
+PX4 telemetry samples in `twin_log` also carry `lean` (unit thrust direction, ENU) from the autopilot's attitude, for the
+Cesium viewer. Runs made before this change lack it.
+
