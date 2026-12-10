@@ -131,10 +131,10 @@ function buildStatic() {
   clearStatic();
   for (const h of hello.hubs) {
     for (const [px, py] of h.pads) {
-      const pos = toWorld([px, py, h.z + 0.5]);
+      const pos = toWorld([px, py, h.z - 0.12]);                 // a thin plate whose top is level with where a vehicle rests
       staticEnts.push(viewer.entities.add({
         position: pos, orientation: C.Transforms.headingPitchRollQuaternion(pos, new C.HeadingPitchRoll(0, 0, 0)),
-        box: { dimensions: new C.Cartesian3(4, 4, 1), material: C.Color.fromCssColorString("#ffbf00") } }));
+        box: { dimensions: new C.Cartesian3(4, 4, 0.3), material: C.Color.fromCssColorString("#ffbf00") } }));
     }
     const lp = toWorld([h.x, h.y, h.z + 14]);
     staticEnts.push(viewer.entities.add({ position: lp, label: { text: h.name, font: "13px sans-serif",
@@ -242,7 +242,8 @@ function quadrotorGltf(bodyRgb) {
   return {
     asset: { version: "2.0", generator: "swarm-utm" },
     scene: 0, scenes: [{ nodes: [0] }],
-    nodes: [{ name: "quadrotor", children: [1, 2, 3, 4, 5] }, { name: "airframe", mesh: 0 }, ...rotors],
+    // the root is lifted so that the skid bottoms sit on the entity's position (where a vehicle rests on its pad)
+    nodes: [{ name: "quadrotor", children: [1, 2, 3, 4, 5], translation: [0, 0.078, 0] }, { name: "airframe", mesh: 0 }, ...rotors],
     meshes,
     materials: mats.map((m, i) => ({ pbrMetallicRoughness: m, doubleSided: true, alphaMode: i === 2 ? "BLEND" : "OPAQUE" })),
     buffers: [{ byteLength: nBytes, uri: "data:application/octet-stream;base64," + btoa(bin) }], bufferViews, accessors,
