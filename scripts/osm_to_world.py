@@ -37,10 +37,10 @@ out = args.out / name
 out.mkdir(parents=True, exist_ok=True)
 if args.fetch:
     osm = fetch_overpass(tuple(args.fetch), out / f"{name}.osm")
-hubs = yaml.safe_load(args.hubs.read_text())["hubs"] if args.hubs else []
+hubs = yaml.safe_load(args.hubs.read_text(encoding="utf-8"))["hubs"] if args.hubs else []
 air = read_osm(osm, tuple(args.origin) if args.origin else None, name, hubs, args.ceiling)
 air.save(out / "airspace.json")
-(out / "world.sdf").write_text(world_sdf(air, args.building_geometry))
+(out / "world.sdf").write_text(world_sdf(air, args.building_geometry), encoding="utf-8")
 plot_airspace(air, out / "preview.png")
 probs = hub_clearance_problems(air)
 src_counts = {}

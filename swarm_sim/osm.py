@@ -494,20 +494,81 @@ OVERPASS_QUERY = """[out:xml][timeout:120];
 out body;"""
 
 
-def fetch_overpass(bbox: tuple[float, float, float, float], out: Path,
-                   url: str = "https://overpass-api.de/api/interpreter") -> Path:
-    """Download an extract for (south, west, north, east). Keep areas small (a few km²)."""
+OVERPASS_MIRRORS = (
+    "https://overpass-api.de/api/interpreter",
+    "https://overpass.private.coffee/api/interpreter",
+    "https://overpass.kumi.systems/api/interpreter",
+    "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+)
+OSM_MAP_API = "https://api.openstreetmap.org/api/0.6/map"   # last resort: plain bbox download, capped at 50,000 nodes
+
+
+def _reply_text(xml: str) -> str:
+    """The readable part of an error page: tags and <head> removed, whitespace collapsed."""
+    body = re.sub(r"(?is)<head>.*?</head>|<!DOCTYPE[^>]*>|<\?xml[^>]*\?>", " ", xml)
+    return " ".join(re.sub(r"<[^>]+>", " ", body).split())[:400]
+
+
+def fetch_overpass(bbox: tuple[float, float, float, float], out: Path, url: str | None = None,
+                   retries: int = 3) -> Path:
+    """Download an extract for (south, west, north, east). Keep areas small (a few km²).
+
+    Tries `url` (or the OVERPASS_URL environment variable) first, then public Overpass mirrors, waiting and
+    retrying a server that says it is busy; as a last resort it uses the OpenStreetMap bbox API. If every
+    source fails, the readable part of each reply is shown.
+    """
+    import os
+    import time
+
     import requests
     s, w, n, e = bbox
     q = OVERPASS_QUERY.format(s=s, w=w, n=n, e=e)
-    r = requests.post(url, data={"data": q}, timeout=180)
-    r.raise_for_status()
-    xml = r.text
-    if "<bounds" not in xml:   # Overpass omits <bounds>; add it so the origin is the bbox centre
-        i = xml.find("<osm")
-        j = xml.find(">", i)
-        if i < 0 or j < 0:
-            raise ValueError("Overpass reply is not OSM XML")
-        xml = xml[:j + 1] + f'\n  <bounds minlat="{s}" minlon="{w}" maxlat="{n}" maxlon="{e}"/>' + xml[j + 1:]
-    Path(out).write_text(xml)
-    return Path(out)
+    first = url or os.environ.get("OVERPASS_URL")
+    urls = ([first] if first else []) + [u for u in OVERPASS_MIRRORS if u != first]
+    headers = {"User-Agent": "swarm-utm/0.1 (research simulator; https://github.com/sp-squared/swarm-utm)",
+               "Accept": "application/osm3s+xml, application/xml, text/xml"}
+    problems: list[str] = []
+
+    def text(r) -> str:
+        return r.content.decode("utf-8", errors="replace")   # OSM data is UTF-8; never trust requests' charset guess
+
+    def good(r) -> bool:
+        t = text(r)
+        return r.status_code == 200 and "<osm" in t and "runtime error" not in t[-2000:]
+
+    def save(r, src: str) -> Path:
+        xml = text(r)
+        if "<bounds" not in xml:      # Overpass omits <bounds>; add it so the origin is the bbox centre
+            i = xml.find("<osm")
+            j = xml.find(">", i)
+            xml = xml[:j + 1] + f'\n  <bounds minlat="{s}" minlon="{w}" maxlat="{n}" maxlon="{e}"/>' + xml[j + 1:]
+        Path(out).write_text(xml, encoding="utf-8")   # the default on Windows is cp1252, which breaks accented names
+        print(f"fetched {len(xml) // 1024} KB from {src}")
+        return Path(out)
+
+    busy = re.compile(r"busy|timed out|time-out|timeout|too many|capacity|queue|rate", re.I)
+    for u in urls:
+        for attempt in range(retries):
+            try:
+                r = requests.post(u, data={"data": q}, headers=headers, timeout=180)
+            except requests.RequestException as ex:
+                problems.append(f"{u}: {type(ex).__name__}: {ex}")
+                break                                   # unreachable: next mirror
+            if good(r):
+                return save(r, u)
+            text_ = _reply_text(text(r))
+            problems.append(f"{u}: HTTP {r.status_code}: {text_}")
+            if (r.status_code in (429, 502, 503, 504) or busy.search(text_)) and attempt + 1 < retries:
+                wait = 10 * (attempt + 1)
+                print(f"{u} is busy; waiting {wait} s ({attempt + 1}/{retries - 1})")
+                time.sleep(wait)
+                continue
+            break
+    try:
+        r = requests.get(OSM_MAP_API, params={"bbox": f"{w},{s},{e},{n}"}, headers=headers, timeout=180)
+        if good(r):
+            return save(r, OSM_MAP_API)
+        problems.append(f"{OSM_MAP_API}: HTTP {r.status_code}: {_reply_text(text(r))}")
+    except requests.RequestException as ex:
+        problems.append(f"{OSM_MAP_API}: {type(ex).__name__}: {ex}")
+    raise ValueError("No source returned OSM XML:\n  " + "\n  ".join(problems))
