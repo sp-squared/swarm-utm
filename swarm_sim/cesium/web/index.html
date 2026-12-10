@@ -6,68 +6,117 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   html, body, #cesiumContainer { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0b0f14; }
-  #hud { position: absolute; top: 8px; left: 8px; z-index: 10; width: 292px; padding: 10px 12px; color: #e8eef5;
-         font: 12px/1.45 system-ui, sans-serif; background: rgba(12, 18, 26, .82); border-radius: 8px; }
-  #hud h1 { font-size: 13px; margin: 0 0 6px; font-weight: 600; }
-  #hud label { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 3px 0; }
-  #hud select, #hud input[type=number] { background: #1b2430; color: #e8eef5; border: 1px solid #34445a; border-radius: 4px; }
-  #hud input[type=range] { width: 100%; }
-  #hud button { background: #25344a; color: #e8eef5; border: 1px solid #3c5272; border-radius: 4px; padding: 3px 9px; cursor: pointer; }
-  #hud .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
-  #stats { font-variant-numeric: tabular-nums; margin: 4px 0; }
-  #msg { color: #ffcf6b; margin-top: 4px; white-space: pre-wrap; }
-  #events { max-height: 110px; overflow: auto; margin-top: 4px; font-size: 11px; color: #b8c4d2; }
+  #hud { position: absolute; top: 8px; left: 8px; z-index: 10; width: 320px; box-sizing: border-box;
+         max-height: calc(100vh - 56px); overflow-y: auto; overflow-x: hidden; padding: 10px 12px; color: #e8eef5;
+         font: 12px/1.45 system-ui, sans-serif; background: rgba(12, 18, 26, .88); border: 1px solid #263447;
+         border-radius: 8px; scrollbar-width: thin; scrollbar-color: #3c5272 transparent; }
+  body.hud-hidden #hud { display: none; }
+  #hudtoggle { position: absolute; top: 8px; right: 8px; z-index: 11; opacity: .75; }
+  #hud * { box-sizing: border-box; }
+  .head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  #hud h1 { font-size: 13px; margin: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #stats { font-variant-numeric: tabular-nums; margin: 2px 0 8px; color: #b8c4d2; }
+  #hud details { border-top: 1px solid #263447; padding: 6px 0 4px; }
+  #hud summary { cursor: pointer; font-weight: 600; font-size: 11px; letter-spacing: .06em; text-transform: uppercase;
+                 color: #9fb0c3; padding: 2px 0 6px; list-style-position: inside; }
+  #hud .f { display: grid; grid-template-columns: 112px 1fr; gap: 4px 8px; align-items: center; margin: 4px 0; }
+  #hud .f > :last-child { justify-self: end; min-width: 0; max-width: 100%; }
+  #hud .pair { display: flex; gap: 6px; justify-content: flex-end; }
+  #hud .checks { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; margin: 4px 0; }
+  #hud .checks label { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  #hud .checks label.wide { grid-column: 1 / -1; }
+  #hud select, #hud input[type=number] { background: #1b2430; color: #e8eef5; border: 1px solid #34445a; border-radius: 4px;
+                                         padding: 2px 4px; font: inherit; }
+  #hud select { width: 100%; max-width: 188px; }
+  #hud input[type=number] { width: 64px; }
+  #hud input[type=range] { width: 100%; margin: 4px 0 8px; }
+  #hud button { background: #25344a; color: #e8eef5; border: 1px solid #3c5272; border-radius: 4px; padding: 4px 10px;
+                cursor: pointer; font: inherit; }
+  #hud button:hover { background: #2f4260; }
+  #hud .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; }
+  #hud .row .grow { flex: 1; }
+  #hud .row select { width: auto; }
+  #hud .note { font-size: 10.5px; color: #9fb0c3; margin-top: 4px; }
+  #hud #rec { width: 100%; margin-top: 6px; background: #1f5f8b; border-color: #2f7fb3; }
+  .box { margin-top: 8px; border: 1px solid #263447; border-radius: 6px; background: rgba(0, 0, 0, .25); padding: 6px 8px; }
+  .box h2 { margin: 0 0 4px; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: #9fb0c3; font-weight: 600; }
+  #msg { color: #ffcf6b; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 150px; overflow-y: auto;
+         font: 11px/1.45 ui-monospace, Consolas, monospace; }
+  #events { max-height: 110px; overflow-y: auto; font-size: 11px; color: #b8c4d2; overflow-wrap: anywhere; }
+  #legend { font-size: 11.5px; line-height: 1.5; color: #e8eef5; overflow-wrap: anywhere; }
   .warn { color: #ff8a80; }
 </style>
 </head>
 <body>
 <div id="cesiumContainer"></div>
+<button id="hudtoggle" title="Show or hide the panel (H)">Hide panel</button>
 <div id="hud">
-  <h1 id="title">swarm-utm in Cesium</h1>
+  <div class="head"><h1 id="title">swarm-utm in Cesium</h1></div>
   <div id="stats">connecting...</div>
+  <div class="box" style="margin:0 0 8px"><h2>Status</h2><div id="msg"></div></div>
   <div class="row" id="transport">
     <button id="play">Pause</button><button id="restart">Restart</button>
+    <span class="grow"></span>
     <select id="speed"><option>0.5</option><option selected>1</option><option>2</option><option>4</option><option>8</option></select>x
   </div>
   <input type="range" id="seek" min="0" max="1000" value="0">
-  <label>Camera
-    <select id="cam"><option value="free">free</option><option value="overview">overview</option>
-      <option value="chase">chase</option><option value="fpv">drone view (FPV)</option></select></label>
-  <label>Drone <select id="veh"></select></label>
-  <label>Layers
-    <select id="layers"><option value="photo">Google photorealistic</option>
-      <option value="osm">OSM Buildings + imagery</option><option value="both">photorealistic + OSM outline</option></select></label>
-  <label>Quality
-    <select id="quality"><option value="low">low (4 GB GPU)</option><option value="med" selected>medium</option><option value="high">high</option></select></label>
-  <label>Drone size (m) <input type="number" id="dsize" value="6" min="1" max="40" step="1" style="width:56px"></label>
-  <label>Ground offset (m) <input type="number" id="goff" value="0" step="0.5" style="width:56px"></label>
-  <div class="row"><button id="align">Align ground to tiles</button></div>
-  <label><span><input type="checkbox" id="boxes" checked> intent boxes</span>
-         <span><input type="checkbox" id="pred"> predictions</span></label>
-  <fieldset id="gisbox" style="display:none;border:1px solid #34445a;border-radius:6px;margin:6px 0;padding:4px 8px">
-    <legend>GIS results</legend>
-    <label>Run <select id="gisset"></select></label>
-    <label><span><input type="checkbox" id="g_cells"> 50 m cells</span><select id="g_metric"></select></label>
-    <label><span><input type="checkbox" id="g_bld"> building exposure</span></label>
-    <label><span><input type="checkbox" id="g_los"> LoS events</span>
-           <span><input type="checkbox" id="g_lostime"> up to now*</span></label>
-    <label><span><input type="checkbox" id="g_corr"> corridor</span><span><input type="checkbox" id="g_rings"> hub buffers</span></label>
-    <div style="font-size:10px;color:#9fb0c3">*only when the GIS run is the run being replayed; otherwise leave off.</div>
-  </fieldset>
-  <fieldset id="recbox" style="display:none;border:1px solid #34445a;border-radius:6px;margin:6px 0;padding:4px 8px">
-    <legend>Record</legend>
-    <label>From / to (s) <span><input type="number" id="rt0" style="width:56px"> <input type="number" id="rt1" style="width:56px"></span></label>
-    <label>fps / sim speed <span><input type="number" id="rfps" value="15" min="1" max="60" style="width:44px"> <input type="number" id="rrate" value="1" min="0.1" step="0.5" style="width:44px"></span></label>
-    <label>Format / tile wait (s) <span><select id="rfmt"><option value="png">png</option><option value="jpg">jpg (faster)</option></select>
-      <input type="number" id="rwait" value="3" min="1" max="60" style="width:44px"></span></label>
-    <label>Size <select id="rsize"><option value="1280x720">1280x720</option><option value="1920x1080">1920x1080</option><option value="window">window</option></select></label>
-    <label><span><input type="checkbox" id="rwarm" checked> load tiles along the path first</span></label>
-    <label><span><input type="checkbox" id="rburn" checked> burn in credits and time</span><button id="rec">Record</button></label>
-  </fieldset>
-  <div id="msg"></div>
-  <div id="events"></div>
+
+  <details open><summary>View</summary>
+    <label class="f">Camera
+      <select id="cam"><option value="free">free</option><option value="overview">overview</option>
+        <option value="chase">chase</option><option value="fpv">drone view (FPV)</option></select></label>
+    <label class="f">Drone <select id="veh"></select></label>
+    <label class="f">Layers
+      <select id="layers"><option value="photo">Google photorealistic</option>
+        <option value="osm">OSM Buildings + imagery</option><option value="both">photorealistic + OSM outline</option></select></label>
+    <label class="f">Quality
+      <select id="quality"><option value="low">low (4 GB GPU)</option><option value="med" selected>medium</option><option value="high">high</option></select></label>
+    <label class="f">Drone size (m) <input type="number" id="dsize" value="6" min="1" max="40" step="1"></label>
+    <label class="f">Ground offset (m) <input type="number" id="goff" value="0" step="0.5"></label>
+    <div class="row"><button id="align" class="grow">Align ground to tiles</button></div>
+    <div class="checks">
+      <label><input type="checkbox" id="boxes" checked> intent boxes</label>
+      <label><input type="checkbox" id="pred"> predictions</label>
+    </div>
+  </details>
+
+  <details id="gisbox" style="display:none"><summary>GIS results</summary>
+    <label class="f">Run <select id="gisset"></select></label>
+    <label class="f"><span><input type="checkbox" id="g_cells"> 50 m cells</span><select id="g_metric"></select></label>
+    <div class="checks">
+      <label class="wide"><input type="checkbox" id="g_bld"> building exposure</label>
+      <label><input type="checkbox" id="g_los"> LoS events</label>
+      <label><input type="checkbox" id="g_lostime"> up to now*</label>
+      <label><input type="checkbox" id="g_corr"> corridor</label>
+      <label><input type="checkbox" id="g_rings"> hub buffers</label>
+    </div>
+    <div class="note">*only when the GIS run is the run being replayed; otherwise leave it off.</div>
+  </details>
+
+  <details id="recbox" style="display:none" open><summary>Record</summary>
+    <label class="f">From / to (s) <span class="pair"><input type="number" id="rt0"><input type="number" id="rt1"></span></label>
+    <label class="f">fps / sim speed <span class="pair"><input type="number" id="rfps" value="15" min="1" max="60"><input type="number" id="rrate" value="1" min="0.1" step="0.5"></span></label>
+    <label class="f">Format <select id="rfmt"><option value="png">png</option><option value="jpg">jpg (faster)</option></select></label>
+    <label class="f">Tile wait (s) <input type="number" id="rwait" value="3" min="1" max="60"></label>
+    <label class="f">Size <select id="rsize"><option value="1280x720">1280x720</option><option value="1920x1080">1920x1080</option><option value="window">window</option></select></label>
+    <div class="checks">
+      <label class="wide"><input type="checkbox" id="rwarm" checked> load tiles along the path first</label>
+      <label class="wide"><input type="checkbox" id="rburn" checked> burn in credits and time</label>
+    </div>
+    <button id="rec">Record</button>
+  </details>
+
+  <div class="box" id="legendbox" style="display:none"><h2>Legend</h2><div id="legend"></div></div>
+  <div class="box"><h2>Events</h2><div id="events"></div></div>
 </div>
-<div id="legend" style="display:none;position:absolute;left:8px;bottom:36px;z-index:10;max-width:560px;padding:6px 10px;color:#e8eef5;font:12px/1.5 system-ui,sans-serif;background:rgba(12,18,26,.82);border-radius:8px"></div>
+<script>
+  (function () {
+    const b = document.getElementById("hudtoggle");
+    const tog = () => { document.body.classList.toggle("hud-hidden"); b.textContent = document.body.classList.contains("hud-hidden") ? "Show panel" : "Hide panel"; };
+    b.onclick = tog;
+    addEventListener("keydown", (e) => { if (e.key === "h" && !/INPUT|SELECT|TEXTAREA/.test((e.target || {}).tagName || "")) tog(); });
+  })();
+</script>
 <script src="app.js" type="module"></script>
 </body>
 </html>

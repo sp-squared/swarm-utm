@@ -80,17 +80,26 @@ async function sampleTerrain() {
 }
 
 // ------------------------------------------------------------------ layers
+// Keep far more decoded tiles around (the default 512 MB evicts tiles that the preload just fetched).
+function bigCache(ts) {
+  try {
+    if ("cacheBytes" in ts) ts.cacheBytes = 1.5 * 1024 ** 3;
+    if ("maximumCacheOverflowBytes" in ts) ts.maximumCacheOverflowBytes = 1024 ** 3;
+  } catch (e) { /* older Cesium: keep the defaults */ }
+}
 async function setLayers(mode) {
   try {
     if (!google && (mode === "photo" || mode === "both")) {
       if (cfg.googleMapsApiKey) C.GoogleMaps.defaultApiKey = cfg.googleMapsApiKey;
       google = await C.createGooglePhotorealistic3DTileset();
       scene.primitives.add(google);
+      bigCache(google);
       applyQuality();
     }
     if (!osm && (mode === "osm" || mode === "both")) {
       osm = await C.createOsmBuildingsAsync();
       scene.primitives.add(osm);
+      bigCache(osm);
     }
   } catch (e) {
     say(`Layer failed: ${e.message || e}\nCheck the ion token and that your ion account can use these assets.`);
@@ -159,6 +168,15 @@ function vehicle(id) {
   if (camFollow === null) camFollow = id;
   return s;
 }
+// In drone view (FPV) the camera sits inside the followed drone, so its own box, label and trail would fill the screen: hide them.
+let present = new Set();
+function syncVisibility() {
+  for (const [id, s] of veh) {
+    const hideSelf = camMode === "fpv" && id === camFollow;
+    s.ent.show = present.has(id) && !hideSelf;
+    s.predEnt.show = present.has(id);
+  }
+}
 function onFrame(m) {
   for (const v of m.veh) {
     const s = vehicle(v.id);
@@ -174,7 +192,7 @@ function onFrame(m) {
     }
   }
   const ids = new Set(m.veh.map((v) => v.id));
-  for (const [id, s] of veh) { s.ent.show = ids.has(id); s.predEnt.show = ids.has(id); }
+  present = ids; syncVisibility();
   if (m.pred) {
     const hs = Object.keys(m.pred).sort((a, b) => a - b);
     for (const v of m.veh) {
@@ -232,7 +250,7 @@ scene.preRender.addEventListener((_s, time) => {
   }
 });
 function setCamera(mode) {
-  camMode = mode;
+  camMode = mode; syncVisibility(); scene.requestRender();
   if (mode !== "chase") viewer.camera.lookAtTransform(C.Matrix4.IDENTITY);
   if (mode === "overview" && hello) {
     viewer.camera.setView({ destination: toWorld([0, -hello.ground_half_m * 0.7, 520]),
@@ -285,7 +303,7 @@ $("restart").onclick = () => send({ cmd: "restart" });
 $("speed").onchange = () => send({ cmd: "speed", speed: Number($("speed").value) });
 $("seek").oninput = () => { if (hello) { const [a, b] = hello.span; send({ cmd: "seek", t: a + (b - a) * $("seek").value / 1000 }); } };
 $("cam").onchange = () => setCamera($("cam").value);
-$("veh").onchange = () => { camFollow = Number($("veh").value); };
+$("veh").onchange = () => { camFollow = Number($("veh").value); syncVisibility(); scene.requestRender(); };
 $("layers").onchange = () => setLayers($("layers").value);
 $("quality").onchange = applyQuality;
 $("dsize").onchange = () => { droneSize = Number($("dsize").value) || 6; };
@@ -378,7 +396,7 @@ function rebuildGis() {
     updateLos();
   }
   $("legend").innerHTML = lines.length > 1 ? lines.join("<br>") : "";
-  $("legend").style.display = lines.length > 1 ? "" : "none";
+  $("legendbox").style.display = lines.length > 1 ? "" : "none";
 }
 function updateLos() {
   const byTime = $("g_lostime").checked;
@@ -402,13 +420,19 @@ function waitFrame(t, ms = 10000) {
   });
 }
 const idle = (t) => !t || !t.show || t.tilesLoaded || (t.statistics.numberOfPendingRequests === 0 && t.statistics.numberOfTilesProcessing === 0);
+const lastSettle = { capped: false, pend: 0, proc: 0 };
 async function settle(maxMs) {
   const t0 = performance.now(); await sleep(60);
-  while (performance.now() - t0 < maxMs) {
+  lastSettle.capped = false;
+  while (true) {
     if (idle(google) && idle(osm) && (!scene.globe.show || scene.globe.tilesLoaded)) break;
+    if (performance.now() - t0 >= maxMs) { lastSettle.capped = true; break; }
     scene.requestRender();                           // in request-render mode tiles only progress on a render
     await sleep(60);
   }
+  const st = (t) => (t && t.show ? t.statistics : null), g = st(google), o = st(osm);
+  lastSettle.pend = (g ? g.numberOfPendingRequests : 0) + (o ? o.numberOfPendingRequests : 0);
+  lastSettle.proc = (g ? g.numberOfTilesProcessing : 0) + (o ? o.numberOfTilesProcessing : 0);
   await sleep(40);
   return performance.now() - t0;
 }
@@ -416,11 +440,22 @@ function creditsLine() {
   const txt = (viewer.cesiumWidget.creditContainer.innerText || "").replace(/\s+/g, " ").trim();
   return `${google && google.show ? "Google | " : ""}${txt} | Cesium | Map data (c) OpenStreetMap contributors`;
 }
-function grab(burn, t, jpg) {
+const gt = { render: 0, copy: 0, burn: 0, enc: 0, bytes: 0 };
+function gpuName() {
+  try {
+    const gl = scene.context._gl, ext = gl.getExtension("WEBGL_debug_renderer_info");
+    return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "unknown";
+  } catch (e) { return "unknown"; }
+}
+async function grab(burn, t, jpg) {
+  let a = performance.now();
   viewer.render();
+  scene.context._gl.finish();                        // wait for the GPU so the render time is real
+  gt.render += performance.now() - a; a = performance.now();
   const cv = scene.canvas, out = document.createElement("canvas");
   out.width = cv.width; out.height = cv.height;
   const ctx = out.getContext("2d"); ctx.drawImage(cv, 0, 0);
+  gt.copy += performance.now() - a; a = performance.now();
   if (burn) {
     const fs = Math.max(11, Math.round(out.height / 60));
     ctx.font = `${fs}px sans-serif`;
@@ -430,7 +465,10 @@ function grab(burn, t, jpg) {
     ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(0, 0, fs * 9, fs * 1.8);
     ctx.fillStyle = "#fff"; ctx.fillText(`t = ${t.toFixed(1)} s`, fs * 0.6, fs * 0.9);
   }
-  return new Promise((r) => (jpg ? out.toBlob(r, "image/jpeg", 0.93) : out.toBlob(r, "image/png")));
+  gt.burn += performance.now() - a; a = performance.now();
+  const blob = await new Promise((r) => (jpg ? out.toBlob(r, "image/jpeg", 0.93) : out.toBlob(r, "image/png")));
+  gt.enc += performance.now() - a; gt.bytes += blob.size;
+  return blob;
 }
 const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Rec-Key": cfg.recKey, "Content-Type": body ? body.type : "application/json" }, body: body || "{}" }).then((r) => r.json());
 async function record() {
@@ -445,14 +483,17 @@ async function record() {
   viewer.useBrowserRecommendedResolution = false; viewer.resolutionScale = 1;
   scene.requestRenderMode = true; scene.maximumRenderTimeChange = Infinity;   // render only when asked: the page stays responsive
   applySize($("rsize").value);
+  // Windows display scaling (e.g. 125%) multiplies the canvas: a 1280x720 box became 1600x900. Cancel it so the frames are exactly the chosen size.
+  if ($("rsize").value !== "window") { viewer.resolutionScale = 1 / (window.devicePixelRatio || 1); viewer.resize(); }
   send({ cmd: "pause" });
   try {
     const s = await post("/rec/start");
     if (s.error) throw new Error(s.error);
     if ($("rwarm").checked) {                       // pass 1: fly the camera through the clip once, no capture, to fill the tile cache
-      const nw = Math.max(1, Math.floor((t1 - t0) / 2)) + 1;
+      const step = 0.75;                            // sim seconds between preload stops (the camera must pass near every spot)
+      const nw = Math.max(1, Math.ceil((t1 - t0) / step)) + 1;
       for (let i = 0; i < nw && !stopRec; i++) {
-        const t = Math.min(t1, t0 + i * 2);
+        const t = Math.min(t1, t0 + i * step);
         const w = waitFrame(t); send({ cmd: "seek", t }); await w; scene.requestRender();
         await settle(wait * 2);
         say(`Loading tiles along the path ${i + 1}/${nw} (once; the recording itself is faster after this)`);
@@ -460,18 +501,23 @@ async function record() {
     }
     let k = 0;
     const acc = { seek: 0, tiles: 0, grab: 0, up: 0 };
+    let capped = 0;
+    for (const key in gt) gt[key] = 0;
+    const info = `GPU: ${gpuName()}; canvas ${scene.canvas.width}x${scene.canvas.height}; ${jpg ? "jpg" : "png"}`;
     const start = performance.now();
     for (; k < n && !stopRec; k++) {
       const t = t0 + k * rate / fps;
       let a = performance.now();
       const w = waitFrame(t); send({ cmd: "seek", t }); await w; scene.requestRender(); acc.seek += performance.now() - a;
-      acc.tiles += await settle(wait);
+      acc.tiles += await settle(wait); if (lastSettle.capped) capped++;
       a = performance.now(); const blob = await grab(burn, t, jpg); acc.grab += performance.now() - a;
       a = performance.now(); const r = await post(`/rec/frame?s=${s.session}&n=${k + 1}`, blob); acc.up += performance.now() - a;
       if (r.error) throw new Error(r.error);
       const per = (performance.now() - start) / (k + 1) / 1000, m = (x) => (x / (k + 1) / 1000).toFixed(1);
       say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s): ${per.toFixed(1)} s per frame `
-        + `(seek ${m(acc.seek)}, tiles ${m(acc.tiles)}, render+encode ${m(acc.grab)}, upload ${m(acc.up)}); about ${Math.ceil(per * (n - k - 1) / 60)} min to go`);
+        + `(seek ${m(acc.seek)}, tiles ${m(acc.tiles)}, render+encode ${m(acc.grab)}, upload ${m(acc.up)}); about ${Math.ceil(per * (n - k - 1) / 60)} min to go\n`
+        + `Render ${m(gt.render)}, copy ${m(gt.copy)}, burn-in ${m(gt.burn)}, encode ${m(gt.enc)} s; frame ${(gt.bytes / (k + 1) / 1024).toFixed(0)} KB\n${info}\n`
+        + `Tile wait ran out on ${capped} of ${k + 1} frames (last: ${lastSettle.pend} requests pending, ${lastSettle.proc} tiles processing)`);
     }
     const f = await post(`/rec/finish?s=${s.session}&fps=${fps}`);
     say(`Saved ${f.frames} frames to ${f.dir}\n${f.mp4 ? "Video: " + f.mp4 : f.note}`);
@@ -481,6 +527,7 @@ async function record() {
     recording = false; $("rec").textContent = "Record";
     viewer.useBrowserRecommendedResolution = saved[0]; viewer.resolutionScale = saved[1];
     scene.requestRenderMode = saved[2]; scene.maximumRenderTimeChange = saved[3]; applySize("window");
+    applyQuality(); viewer.resize(); scene.requestRender();   // repaint at once so no stale or blank strip is left
   }
 }
 $("rec").onclick = () => { if (recording) stopRec = true; else record(); };
