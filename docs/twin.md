@@ -106,8 +106,10 @@ python3 scripts/run_twin.py ... --fault motor_off:1:120 --tag motor1
 
 `--wind-gust`, `--wind-scale` and the `plant_px4_gz.wind` / `plant_px4_gz.faults` keys in `configs/twin.yaml` give finer
 control. The run's `report.json` records what was applied under `disturbances` (including faults that were refused or
-never fired). Gazebo pushes only links whose model sets `<enable_wind>`; the plant warns at start-up if the x500
-model has none, and a wind run should always be compared with a calm run of the same flights.
+never fired). Gazebo pushes only links whose model sets `<enable_wind>` and PX4's x500 does not, so a wind run
+first copies the x500 models into the work directory with the flag added (PX4's files are untouched). A wind run should
+always be compared with a calm run of the same flights. `motor_off` is accepted by PX4 v1.16.2 but has no effect in
+its Gazebo bridge (the run stays calm; `disturbances.faults` still says `ok`), so only `slow` is a working fault there.
 
 ## Results and limits
 

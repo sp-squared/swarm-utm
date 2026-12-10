@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import math
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -89,10 +90,10 @@ class Px4GzPlant(Px4Plant):
                                     " (the Tools/simulation/gz submodule)")
         subprocess.run(["pkill", "-x", "px4"], check=False)
         self.workdir.mkdir(parents=True, exist_ok=True)
+        self._prepare_wind_models()
         wpath = self.workdir / f"{self.world}.sdf"
         wpath.write_text(world_sdf(self.air, px4=True, real_time_factor=self.speed, imagery=imagery_path(self.world),
                                    wind=self.wind))
-        self._check_wind_support()
         self.gz_procs = launch.start(wpath, self.world, run=True, gui=self.gui, env=self.gz_env, logdir=self.workdir)
         self.clock = GzClock(self.world, self._on_clock)
         t0 = time.monotonic()
@@ -102,18 +103,38 @@ class Px4GzPlant(Px4Plant):
             time.sleep(0.1)
         self.log(f"PX4/Gazebo plant: world {self.world} up ({wpath}), x{self.speed:g}")
 
-    def _check_wind_support(self):
-        """Gazebo pushes only links whose model says <enable_wind>; say so now if this model has none."""
+    def _prepare_wind_models(self):
+        """Gazebo's wind pushes only links that say <enable_wind>, and PX4's x500 models do not. So the vehicle
+        models are copied into the work directory with the flag added to base_link, and the copy is put first on the
+        model paths (PX4's own files are never touched)."""
         if not self.wind:
             return
         w = self.wind
         self.log(f"PX4/Gazebo plant: wind {w['speed']:g} m/s from {w.get('from_deg', 270):g} deg, "
                  f"gust {w.get('gust', 0.2):g}, force scale {w.get('scale', 1):g}")
-        models = Path(self.gz_env["PX4_GZ_MODELS"])
-        files = list(models.glob(f"{self.model_base}*/model.sdf"))
-        if not any("enable_wind" in f.read_text(errors="ignore") for f in files):
-            self.log(f"PX4/Gazebo plant: WARNING no <enable_wind> in {self.model_base}* under {models}: "
-                     f"the wind may not act on the vehicle. Compare a calm run before trusting the result.")
+        src = Path(self.gz_env["PX4_GZ_MODELS"])
+        dst = self.workdir / "models_wind"
+        shutil.rmtree(dst, ignore_errors=True)
+        dst.mkdir(parents=True)
+        patched = 0
+        for d in sorted(src.glob(f"{self.model_base}*")):
+            if d.is_dir():
+                shutil.copytree(d, dst / d.name, symlinks=True)
+        pat = re.compile(r"(<link\s+name=[\"']base_link[\"']\s*>)")
+        for f in dst.glob("*/model.sdf"):
+            text = f.read_text()
+            if "enable_wind" in text:
+                patched += 1
+            elif pat.search(text):
+                f.write_text(pat.sub(r"\1\n      <enable_wind>true</enable_wind>", text, count=1))
+                patched += 1
+        if not patched:
+            self.log(f"PX4/Gazebo plant: WARNING no base_link found in {self.model_base}* under {src}: "
+                     f"the wind will not act on the vehicle")
+            return
+        self.gz_env["PX4_GZ_MODELS"] = str(dst)
+        self.gz_env["GZ_SIM_RESOURCE_PATH"] = os.pathsep.join([str(dst), self.gz_env["GZ_SIM_RESOURCE_PATH"]])
+        self.log(f"PX4/Gazebo plant: <enable_wind> set on {patched} model file(s) in {dst}")
 
     def _on_clock(self, t: float):
         with self.lock:

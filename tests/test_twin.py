@@ -371,6 +371,38 @@ def test_motor_fault_switches_failure_injection_on_before_the_flight():
     assert d1.param.vals == {"SYS_FAILURE_EN": 1, "CA_FAILURE_MODE": 1}
 
 
+def test_wind_runs_use_a_patched_copy_of_the_x500_models(tmp_path):
+    import os
+
+    from swarm_sim.twin.px4_gz import Px4GzPlant
+    models = tmp_path / "px4models"
+    (models / "x500_base").mkdir(parents=True)
+    (models / "x500_base/model.sdf").write_text(
+        '<sdf><model name="x500_base"><link name="base_link"><mass>2</mass></link></model></sdf>')
+    (models / "x500").mkdir()
+    (models / "x500/model.sdf").write_text('<sdf><model name="x500"><include><uri>model://x500_base</uri></include></model></sdf>')
+    (models / "r1_rover").mkdir()
+    (models / "r1_rover/model.sdf").write_text("<sdf/>")
+    plant = Px4GzPlant.__new__(Px4GzPlant)
+    plant.model, plant.wind, plant.workdir = "gz_x500", {"speed": 8.0}, tmp_path / "work"
+    plant.gz_env = {"PX4_GZ_MODELS": str(models), "GZ_SIM_RESOURCE_PATH": str(models)}
+    logs = []
+    plant.log = logs.append
+    plant.workdir.mkdir()
+    plant._prepare_wind_models()
+    patched = plant.workdir / "models_wind"
+    assert "<enable_wind>true</enable_wind>" in (patched / "x500_base/model.sdf").read_text()
+    assert not (patched / "r1_rover").exists()                              # only the vehicle's own models are copied
+    assert "enable_wind" not in (models / "x500_base/model.sdf").read_text()   # PX4's files are untouched
+    assert plant.gz_env["PX4_GZ_MODELS"] == str(patched)
+    assert plant.gz_env["GZ_SIM_RESOURCE_PATH"].split(os.pathsep) == [str(patched), str(models)]
+    # calm air: nothing is copied or changed
+    calm = Px4GzPlant.__new__(Px4GzPlant)
+    calm.wind, calm.gz_env = None, {"PX4_GZ_MODELS": str(models)}
+    calm._prepare_wind_models()
+    assert calm.gz_env == {"PX4_GZ_MODELS": str(models)}
+
+
 def test_run_twin_rejects_a_malformed_fault_spec():
     r = subprocess.run([sys.executable, str(ROOT / "scripts/run_twin.py"), "--world", str(ROOT / "data/worlds/mini_town"),
                         "--plant", "px4gz", "--fault", "gremlin:1:2"], capture_output=True, text=True, cwd=ROOT)
