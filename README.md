@@ -16,6 +16,7 @@ emergency, inspection), with machine-checked separation guarantees.
 | 9. Centralized vs decentralized | not started | both will be `SeparationPolicy` + scheduler variants on the same runs |
 | Gazebo + visualization (milestone 6) | done (Docker Desktop, CPU) | PX4 x500s in the OSM world in Gazebo Harmonic (`--plant px4gz`); 3 vehicles flown, conformance 1.0, verified audit consistent; viewer with headless video and a live link (`scripts/gz_view.py`), Foxglove export; `docs/visualization.md` |
 | Digital twin (milestone 4.5) | done | `swarm_sim/twin/`: telemetry → state → verified conformance → replan / calibrate / predict, against Tier A, PX4 SITL or a replayed log; Theorem 3 (`docs/twin.md`) |
+| CesiumJS viewer | done (replay and live) | `swarm_sim/cesium/`, `scripts/cesium_view.py`, `run_twin.py --cesium`: drone poses over a WebSocket to a browser page with Google Photorealistic 3D Tiles and Cesium OSM Buildings; `docs/cesium.md` |
 | GIS workflow | done | `swarm_sim/gis/`, `scripts/gis_workflow.py`: runs -> GeoPackage, Moran's I / Gi* hot spots, exposure, road-vs-drone, web map; `docs/gis.md` |
 | Detection benchmark | harness done; Jetson runs pending | `detectbench/`: YOLO26n/s + RF-DETR Nano at FP32/INT8 on a Jetson Orin Nano — p50/p95/p99 per stage and end to end, zero-shot mAP@50 + size-binned recall, INT8 cost, 10-min sustained (throttling), peak memory; `docs/detect_bench.md` |
 

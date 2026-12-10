@@ -1,0 +1,2 @@
+# Optional: the CesiumJS viewer (scripts/cesium_view.py, run_twin.py --cesium, docs/cesium.md). Not needed by the simulator.
+websockets>=13

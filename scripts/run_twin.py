@@ -47,6 +47,11 @@ ap.add_argument("--admit-all", action="store_true",
 ap.add_argument("--missions", type=int, help="px4, px4gz: number of vehicles/missions (overrides config)")
 ap.add_argument("--speed", type=float, help="px4, px4gz: simulation speed factor (overrides config)")
 ap.add_argument("--gz-gui", action="store_true", help="px4gz: also open the Gazebo GUI")
+ap.add_argument("--cesium", action="store_true",
+                help="serve the live twin to a CesiumJS page (http://localhost:8080, ws 8765; needs CESIUM_ION_TOKEN, "
+                     "requirements-cesium.txt; Docker: publish ports 8080 and 8765 and use --cesium-host 0.0.0.0)")
+ap.add_argument("--cesium-host", default="127.0.0.1")
+ap.add_argument("--cesium-ports", nargs=2, type=int, default=[8080, 8765], metavar=("HTTP", "WS"))
 ap.add_argument("--gz-publish", action="store_true",
                 help="publish the twin live on the gz topic /swarm/twin (scripts/gz_view.py --live)")
 ap.add_argument("--pace", type=float,
@@ -184,6 +189,14 @@ if args.gz_publish:
     _gz = Gz(air.name)
     log.taps.append(GzLiveTap(lambda data: _gz.publish_string(TOPIC, data), twin))
     print(f"publishing the twin on gz topic {TOPIC} (scripts/gz_view.py --live --world {args.world})")
+if args.cesium:
+    from swarm_sim.cesium.server import CesiumTap, start_live_thread, start_page_server
+    from swarm_sim.viz.scene import Scene
+    _tap = CesiumTap(twin)
+    log.taps.append(_tap)
+    start_page_server(args.cesium_host, args.cesium_ports[0], args.cesium_ports[1])
+    start_live_thread(Scene(air), _tap, args.cesium_host, args.cesium_ports[1])
+    print(f"Cesium viewer: http://127.0.0.1:{args.cesium_ports[0]}  (websocket on {args.cesium_ports[1]})")
 try:
     rep = twin.run(max_t)
 except KeyboardInterrupt:                      # Ctrl+C, or `timeout --signal=INT` (scripts/live_demo.sh)
