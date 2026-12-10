@@ -313,6 +313,70 @@ def test_px4_plant_writes_only_the_speed_limits_that_differ_from_px4_defaults():
     assert fast == {"MPC_XY_VEL_MAX": 20.0, "MPC_ACC_HOR": 4.0}      # MPC_ACC_HOR_MAX stays at its default 5
 
 
+def _fault_plant(faults):
+    from swarm_sim.twin.px4 import Px4Plant
+    plant = Px4Plant.__new__(Px4Plant)                  # no PX4 needed: only the fault hooks are exercised
+    plant.vp, plant.log = VehicleParams(), lambda *_: None
+    plant.faults, plant.fault_log = [dict(f) for f in faults], []
+    return plant
+
+
+class _FakeParam:
+    def __init__(self):
+        self.vals = {}
+
+    async def set_param_float(self, name, v):
+        self.vals[name] = v
+
+    async def set_param_int(self, name, v):
+        self.vals[name] = v
+
+    async def get_param_int(self, name):
+        return self.vals[name]
+
+
+class _FakeFlightDrone:
+    def __init__(self):
+        self.param = _FakeParam()
+
+
+def test_slow_fault_fires_once_on_the_right_vehicle_after_its_time():
+    import asyncio
+    plant = _fault_plant([{"kind": "slow", "vid": 1, "t": 100.0, "v_xy_max": 6.0}])
+    d = _FakeFlightDrone()
+    asyncio.run(plant._fire_faults(d, 0, 150.0))        # another vehicle: nothing
+    asyncio.run(plant._fire_faults(d, 1, 99.0))         # too early: nothing
+    assert d.param.vals == {} and plant.fault_log == []
+    asyncio.run(plant._fire_faults(d, 1, 100.4))
+    assert d.param.vals == {"MPC_XY_VEL_MAX": 6.0}
+    assert plant.fault_log == [{"t": 100.4, "vid": 1, "kind": "slow", "v_xy_max": 6.0, "ok": True}]
+    asyncio.run(plant._fire_faults(d, 1, 120.0))        # once only
+    assert len(plant.fault_log) == 1 and plant.faults == []
+
+
+def test_unknown_fault_is_logged_as_refused_not_raised():
+    import asyncio
+    plant = _fault_plant([{"kind": "gremlin", "vid": 0, "t": 1.0}])
+    asyncio.run(plant._fire_faults(_FakeFlightDrone(), 0, 2.0))
+    assert plant.fault_log[0]["ok"] is False and "gremlin" in plant.fault_log[0]["error"]
+
+
+def test_motor_fault_switches_failure_injection_on_before_the_flight():
+    import asyncio
+    plant = _fault_plant([{"kind": "motor_off", "vid": 1, "t": 50.0}])
+    d0, d1 = _FakeFlightDrone(), _FakeFlightDrone()
+    asyncio.run(plant._prepare_faults(d0, 0))
+    asyncio.run(plant._prepare_faults(d1, 1))
+    assert d0.param.vals == {}                          # vehicle 0 has no motor fault: PX4 left alone
+    assert d1.param.vals == {"SYS_FAILURE_EN": 1, "CA_FAILURE_MODE": 1}
+
+
+def test_run_twin_rejects_a_malformed_fault_spec():
+    r = subprocess.run([sys.executable, str(ROOT / "scripts/run_twin.py"), "--world", str(ROOT / "data/worlds/mini_town"),
+                        "--plant", "px4gz", "--fault", "gremlin:1:2"], capture_output=True, text=True, cwd=ROOT)
+    assert r.returncode == 2 and "expected slow" in r.stderr
+
+
 @pytest.mark.skipif(os.environ.get("RUN_PX4") != "1", reason="set RUN_PX4=1 (needs a PX4 SITL build, PX4_ROOT)")
 def test_px4_plant_flies_a_short_mission(air):  # pragma: no cover - integration
     from swarm_sim.twin.px4 import Px4Plant

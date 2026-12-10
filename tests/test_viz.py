@@ -313,6 +313,26 @@ def test_image_rgb_strips_row_padding():
     assert cmd[cmd.index("-s") + 1] == "640x360" and cmd[-1] == "o.mp4"
 
 
+def test_px4_world_wind_is_off_by_default_and_blows_toward_the_right_side(tiny_air):
+    calm = world_sdf(tiny_air, px4=True)
+    assert "wind" not in calm.lower()
+    # a wind FROM the west (270 deg) blows toward the east: +x in the ENU world frame
+    root = ET.fromstring(world_sdf(tiny_air, px4=True, wind={"speed": 8.0, "from_deg": 270.0, "gust": 0.3, "scale": 2.0}))
+    world = root.find("world")
+    plugs = [pl for pl in world.findall("plugin") if "WindEffects" in pl.get("name")]
+    assert len(plugs) == 1 and plugs[0].get("filename") == "gz-sim-wind-effects-system"
+    assert float(plugs[0].findtext("force_approximation_scaling_factor")) == 2.0
+    assert float(plugs[0].findtext("horizontal/magnitude/sin/amplitude_percent")) == 0.3
+    ve, vn, vz = (float(v) for v in world.findtext("wind/linear_velocity").split())
+    assert ve == pytest.approx(8.0, abs=1e-3) and vn == pytest.approx(0.0, abs=1e-3) and vz == 0.0
+    # from the north (0 deg): toward the south
+    north = ET.fromstring(world_sdf(tiny_air, px4=True, wind={"speed": 5.0, "from_deg": 0.0})).find("world")
+    ve, vn, _ = (float(v) for v in north.findtext("wind/linear_velocity").split())
+    assert ve == pytest.approx(0.0, abs=1e-3) and vn == pytest.approx(-5.0, abs=1e-3)
+    # the viewing world ignores wind
+    assert "wind" not in world_sdf(tiny_air, wind={"speed": 8.0}).lower()
+
+
 def test_world_sdf_with_imagery(tiny_air, tmp_path):
     img = tmp_path / "ground.png"
     img.write_bytes(png_rgb(2, 2, bytes(12)))

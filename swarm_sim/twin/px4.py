@@ -50,8 +50,13 @@ class Px4Plant(Plant):
     def __init__(self, n: int, vp: VehicleParams, sp: SimParams, speed_factor: float = 1.0,
                  rate_hz: float = 10.0, setpoint_hz: float = 20.0, workdir: str | os.PathLike = "/tmp/px4_twin",
                  model: str = "sihsim_quadx", launch: bool = True, arm_lead_s: float = 4.0, log=print,
-                 start: bool = True):
+                 start: bool = True, faults=()):
         self.n, self.vp, self.sp = n, vp, sp
+        # Mid-flight faults on the autopilot, fired once when the plant clock passes `t` on vehicle `vid`:
+        #   {"kind": "slow", "vid": 1, "t": 100, "v_xy_max": 6}     MPC_XY_VEL_MAX drops (degraded motor or battery)
+        #   {"kind": "motor_off", "vid": 1, "t": 100, "motor": 1}   PX4 failure injection: motor 1 stops
+        self.faults = [dict(f) for f in faults]
+        self.fault_log: list = []
         self.speed, self.rate_hz, self.sp_hz = speed_factor, rate_hz, setpoint_hz
         self.workdir, self.model, self.log = Path(workdir), model, log
         self.arm_lead = arm_lead_s                     # arm and hold in offboard this long before release (spool-up)
@@ -179,6 +184,7 @@ class Px4Plant(Plant):
         await d.telemetry.set_rate_position_velocity_ned(self.rate_hz)
         await d.telemetry.set_rate_odometry(self.rate_hz)
         await self._set_speed_limits(d, k)
+        await self._prepare_faults(d, k)
         return d
 
     async def _set_speed_limits(self, d, k: int):
@@ -205,6 +211,40 @@ class Px4Plant(Plant):
             except Exception as e:  # noqa: BLE001
                 self.log(f"PX4 plant: WARNING vehicle {k} could not set {name} = {val:g} ({e!r}); "
                          f"PX4 will cap speed at its own limit")
+
+    async def _prepare_faults(self, d, k: int):
+        """Failure injection must be switched on in the autopilot before the flight that will use it."""
+        if not any(f["kind"] == "motor_off" and int(f.get("vid", 0)) == k for f in self.faults):
+            return
+        for name, val in (("SYS_FAILURE_EN", 1), ("CA_FAILURE_MODE", 1)):
+            try:
+                await d.param.set_param_int(name, val)
+                got = await d.param.get_param_int(name)
+                if got != val:
+                    raise RuntimeError(f"read back {got}")
+                self.log(f"PX4 plant: vehicle {k} {name} = {val}")
+            except Exception as e:  # noqa: BLE001
+                self.log(f"PX4 plant: WARNING vehicle {k} could not set {name} = {val} ({e!r}); "
+                         f"the motor fault may be refused")
+
+    async def _fire_faults(self, d, k: int, t: float):
+        for f in [f for f in self.faults if int(f.get("vid", 0)) == k and f["t"] <= t]:
+            self.faults.remove(f)
+            rec = {"t": round(t, 2), "vid": k} | {a: b for a, b in f.items() if a not in ("t", "vid")}
+            try:
+                if f["kind"] == "slow":
+                    await d.param.set_param_float("MPC_XY_VEL_MAX", float(f["v_xy_max"]))
+                elif f["kind"] == "motor_off":
+                    from mavsdk.failure import FailureType, FailureUnit
+                    await d.failure.inject(FailureUnit.SYSTEM_MOTOR, FailureType.OFF, int(f.get("motor", 1)))
+                else:
+                    raise ValueError(f"unknown fault kind {f['kind']!r}")
+                rec["ok"] = True
+                self.log(f"PX4 plant: t={t:7.1f}  FAULT {f['kind']} on vehicle {k} {rec}")
+            except Exception as e:  # noqa: BLE001
+                rec |= {"ok": False, "error": repr(e)}
+                self.log(f"PX4 plant: t={t:7.1f}  FAULT {f['kind']} on vehicle {k} REFUSED: {e!r}")
+            self.fault_log.append(rec)
 
     async def _main(self):
         systems = [await self._connect(k) for k in range(self.n)]
@@ -279,6 +319,8 @@ class Px4Plant(Plant):
                     wi, hold_until = 0, -1.0
             t = latest["t"]
             p, v = enu()
+            if self.faults:
+                await self._fire_faults(d, k, t)
             wi, hold_until, _adv = follow(m, wi, hold_until, p, t, self.sp)
             if wi >= len(m.waypoints) or (wi == len(m.waypoints) - 1 and m.waypoints[-1].tag == "land"
                                          and math.hypot(p[0] - m.waypoints[-1].x, p[1] - m.waypoints[-1].y) < 1.5

@@ -64,6 +64,15 @@ ap.add_argument("--reserve-fallback", action="store_true",
 ap.add_argument("--approach-fix", action="store_true", help="route inbound flights via approach fixes even with --hubs off")
 ap.add_argument("--pad-spacing", type=float, help="override every hub's pad spacing (m)")
 ap.add_argument("--prior", type=Path, help="report.json of an earlier twin run: start from its calibrated model")
+ap.add_argument("--wind", type=float, metavar="M/S", help="px4gz: mean wind speed (Gazebo WindEffects), with gusts")
+ap.add_argument("--wind-from", type=float, default=None, metavar="DEG",
+                help="px4gz: compass bearing the wind blows FROM (default 270 = from the west)")
+ap.add_argument("--wind-gust", type=float, default=None, help="px4gz: gust amplitude as a fraction of the speed (default 0.2)")
+ap.add_argument("--wind-scale", type=float, default=None,
+                help="px4gz: Gazebo force_approximation_scaling_factor (default 1; raise it if the wind barely acts)")
+ap.add_argument("--fault", action="append", default=[], metavar="KIND:VID:T[:VALUE]",
+                help="px4, px4gz: inject a fault in flight. slow:1:100:6 caps vehicle 1 to 6 m/s at plant time 100 s; "
+                     "motor_off:1:120[:MOTOR] stops a motor (the vehicle will probably be lost). Repeatable.")
 ap.add_argument("--tag", default="")
 ap.add_argument("--out", type=Path, default=ROOT / "runs_twin")
 args = ap.parse_args()
@@ -125,6 +134,7 @@ rates = {k: v * args.rate_scale for k, v in cfg["demand_per_hour"].items()}
 requests = generate_missions(air, rates, cfg["duration_s"], seed, rp)
 
 plant_name = args.plant
+wind, faults = None, []          # px4 / px4gz disturbances (set below)
 if args.plant == "tier_a":
     pp = PlantParams(**{k: (tuple(v) if k == "faults" else v) for k, v in (tcfg.get("plant_tier_a") or {}).items()})
     if args.no_faults:
@@ -141,16 +151,38 @@ elif args.plant in ("px4", "px4gz"):
         m.release_t = pc.get("first_release_s", 5.0) + i * pc.get("stagger_s", 20)
     requests = picked
     speed = args.speed or pc.get("speed_factor", 1)
+    wind = dict(pc.get("wind") or {})
+    if args.wind is not None:
+        wind["speed"] = args.wind
+    for key, val in (("from_deg", args.wind_from), ("gust", args.wind_gust), ("scale", args.wind_scale)):
+        if val is not None:
+            wind[key] = val
+    wind = wind if wind.get("speed") else None
+    faults = [dict(f) for f in (pc.get("faults") or [])]
+    for spec in args.fault:
+        parts = spec.split(":")
+        if len(parts) < 3 or parts[0] not in ("slow", "motor_off"):
+            ap.error(f"--fault {spec!r}: expected slow:VID:T:SPEED or motor_off:VID:T[:MOTOR]")
+        f = {"kind": parts[0], "vid": int(parts[1]), "t": float(parts[2])}
+        if parts[0] == "slow":
+            if len(parts) < 4:
+                ap.error("--fault slow needs a speed: slow:VID:T:SPEED")
+            f["v_xy_max"] = float(parts[3])
+        elif len(parts) > 3:
+            f["motor"] = int(parts[3])
+        faults.append(f)
+    if args.plant == "px4" and wind:
+        ap.error("--wind needs --plant px4gz (the SIH plant has no wind)")
     if args.plant == "px4":
         from swarm_sim.twin.px4 import Px4Plant
         plant = Px4Plant(len(requests), vp_cfg, sp, speed_factor=speed,
-                         rate_hz=pc.get("rate_hz", 10), setpoint_hz=pc.get("setpoint_hz", 20))
+                         rate_hz=pc.get("rate_hz", 10), setpoint_hz=pc.get("setpoint_hz", 20), faults=faults)
     else:
         from swarm_sim.twin.px4_gz import Px4GzPlant
         plant = Px4GzPlant(requests, air, vp_cfg, sp, speed_factor=speed, rate_hz=pc.get("rate_hz", 10),
                            setpoint_hz=pc.get("setpoint_hz", 20), model=pc.get("model", "gz_x500"),
                            spawn_lead_s=pc.get("spawn_lead_s", 45), pad_clear_m=pc.get("pad_clear_m", 4.0),
-                           gui=args.gz_gui)
+                           gui=args.gz_gui, wind=wind, faults=faults)
     plant.t_end = max(m.release_t for m in requests) + 1.0
     max_t = 3600.0
 else:
@@ -167,7 +199,9 @@ mode = "-".join(x for x, on in (("open", args.no_replan and args.no_calibrate), 
                                   ("nocal", args.no_calibrate and not args.no_replan), ("admitall", args.admit_all),
                                   (args.policy, args.policy != "orca"), ("hubseq", hub_mode == "sequence"),
                                   ("hubres", hub_mode == "reserve"), ("fb", args.reserve_fallback), ("fix", args.approach_fix and not hub_seq),
-                                  (f"pads{pad_spacing:g}" if pad_spacing else "", bool(pad_spacing))) if on)
+                                  (f"pads{pad_spacing:g}" if pad_spacing else "", bool(pad_spacing)),
+                                  (f"wind{wind['speed']:g}" if wind else "", bool(wind)),
+                                  ("fault", bool(faults))) if on)
 name = (f"{air.name}_{plant_name}{('-' + mode) if mode else ''}_s{seed}_x{args.rate_scale:g}"
         f"{('_' + args.tag) if args.tag else ''}")
 out = args.out / name
@@ -230,6 +264,7 @@ if isinstance(plant, TierAPlant):
 elif args.plant in ("px4", "px4gz"):
     tr = np.array(plant.track) if plant.track else np.zeros((0, 5))
     np.savez_compressed(out / "truth.npz", px4_track=tr)
+    rep["disturbances"] = {"wind": wind, "faults": plant.fault_log, "faults_not_fired": plant.faults}
     rep["plant_truth"] = {"completed": sum(s == "landed" for s in plant.state), "speed_factor": plant.speed,
                           "simulator": "gazebo" if args.plant == "px4gz" else "sih",
                           "note": "Tier B truth = PX4 EKF local position at telemetry rate"}

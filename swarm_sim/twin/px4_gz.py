@@ -57,9 +57,10 @@ class Px4GzPlant(Px4Plant):
                  speed_factor: float = 1.0, rate_hz: float = 10.0, setpoint_hz: float = 20.0,
                  workdir: str | os.PathLike = "/tmp/px4gz_twin", model: str = "gz_x500", spawn_lead_s: float = 45.0,
                  pad_clear_m: float = 4.0, spawn_dz_m: float = 0.2, gui: bool = False, arm_lead_s: float = 4.0,
-                 log=print):
+                 log=print, wind: dict | None = None, faults=()):
         super().__init__(len(requests), vp, sp, speed_factor, rate_hz, setpoint_hz, workdir, model,
-                         launch=True, arm_lead_s=arm_lead_s, log=log, start=False)
+                         launch=True, arm_lead_s=arm_lead_s, log=log, start=False, faults=faults)
+        self.wind = wind                                # {"speed", "from_deg", "gust", "scale"} or None (calm)
         if sorted(m.id for m in requests) != list(range(len(requests))):
             raise ValueError("Px4GzPlant: request ids must be 0..n-1 (one PX4 instance per request)")
         self.requests = {m.id: m for m in requests}
@@ -89,7 +90,9 @@ class Px4GzPlant(Px4Plant):
         subprocess.run(["pkill", "-x", "px4"], check=False)
         self.workdir.mkdir(parents=True, exist_ok=True)
         wpath = self.workdir / f"{self.world}.sdf"
-        wpath.write_text(world_sdf(self.air, px4=True, real_time_factor=self.speed, imagery=imagery_path(self.world)))
+        wpath.write_text(world_sdf(self.air, px4=True, real_time_factor=self.speed, imagery=imagery_path(self.world),
+                                   wind=self.wind))
+        self._check_wind_support()
         self.gz_procs = launch.start(wpath, self.world, run=True, gui=self.gui, env=self.gz_env, logdir=self.workdir)
         self.clock = GzClock(self.world, self._on_clock)
         t0 = time.monotonic()
@@ -98,6 +101,19 @@ class Px4GzPlant(Px4Plant):
                 raise TimeoutError(f"no clock from Gazebo world {self.world}")
             time.sleep(0.1)
         self.log(f"PX4/Gazebo plant: world {self.world} up ({wpath}), x{self.speed:g}")
+
+    def _check_wind_support(self):
+        """Gazebo pushes only links whose model says <enable_wind>; say so now if this model has none."""
+        if not self.wind:
+            return
+        w = self.wind
+        self.log(f"PX4/Gazebo plant: wind {w['speed']:g} m/s from {w.get('from_deg', 270):g} deg, "
+                 f"gust {w.get('gust', 0.2):g}, force scale {w.get('scale', 1):g}")
+        models = Path(self.gz_env["PX4_GZ_MODELS"])
+        files = list(models.glob(f"{self.model_base}*/model.sdf"))
+        if not any("enable_wind" in f.read_text(errors="ignore") for f in files):
+            self.log(f"PX4/Gazebo plant: WARNING no <enable_wind> in {self.model_base}* under {models}: "
+                     f"the wind may not act on the vehicle. Compare a calm run before trusting the result.")
 
     def _on_clock(self, t: float):
         with self.lock:

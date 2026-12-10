@@ -91,6 +91,24 @@ bash scripts/twin_demo.sh                             # the milestone-4.5 matrix
 The scenario knobs (plant speed limit, noise, latency, faults; PX4 vehicles and speed factor) are in
 `configs/twin.yaml`.
 
+## Disturbances in the PX4/Gazebo plant
+
+Both options act on the autopilot's plant, so the twin must notice them from telemetry alone.
+
+```
+# steady 8 m/s wind from the west with 20 % gusts (Gazebo WindEffects, `swarm_sim.osm.wind_xml`)
+python3 scripts/run_twin.py --world data/worlds/<city> --plant px4gz --missions 3 --verified --wind 8 --wind-from 270 --tag wind8
+# vehicle 1 is capped to 6 m/s at plant time 100 s (a degraded motor or battery; MPC_XY_VEL_MAX)
+python3 scripts/run_twin.py ... --fault slow:1:100:6 --tag slow1
+# vehicle 1 loses motor 1 at 120 s (PX4 failure injection; a quadrotor will normally be lost)
+python3 scripts/run_twin.py ... --fault motor_off:1:120 --tag motor1
+```
+
+`--wind-gust`, `--wind-scale` and the `plant_px4_gz.wind` / `plant_px4_gz.faults` keys in `configs/twin.yaml` give finer
+control. The run's `report.json` records what was applied under `disturbances` (including faults that were refused or
+never fired). Gazebo pushes only links whose model sets `<enable_wind>`; the plant warns at start-up if the x500
+model has none, and a wind run should always be compared with a calm run of the same flights.
+
 ## Results and limits
 
 Results: `docs/results/milestone4_5.md`. Known limits:
