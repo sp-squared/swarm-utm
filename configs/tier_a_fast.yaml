@@ -1,0 +1,69 @@
+# Tier A with a faster vehicle: a copy of tier_a.yaml with only the `vehicle` section changed.
+# Use: python scripts/run_tier_a.py --world data/worlds/<city> --config configs/tier_a_fast.yaml ...
+#      run_twin.py ... --plant px4gz --config configs/tier_a_fast.yaml ...
+# Building clearance is NOT sensed: routing keeps routing.clearance_m above the OSM heights under each leg and the
+# simulator counts building hits. On Redlands (seed 1, x5) this gave 0 building hits and conformance 1.0, with the
+# default margins. Widening them too (clearance 20 m, lateral buffer 30 m) made the scheduler more conservative and
+# cost 5 rejections, so only widen them if a PX4 run shows the vehicle straying at speed (fidelity_report.py).
+# Tier A run configuration. Thresholds marked ASSUMPTION are study choices; report them with results.
+seed: 1
+duration_s: 1800                 # demand window (missions released in [0, duration))
+demand_per_hour:                 # Poisson release rates
+  delivery: 60
+  emergency: 4
+  inspection: 8
+  intruder: 0                    # non-cooperative straight-line crossings: no Remote ID, no DAA,
+                                 # invisible to the scheduler; only a vision sensor sees them
+vehicle:                         # FAST: about 1.6x the x500 defaults. Only the speed changes; margins stay as in tier_a.yaml.
+  v_xy_max: 20.0                 # PX4 MPC_XY_VEL_MAX (the twin writes it to the autopilot when it differs from 12)
+  cruise_xy: 16.0
+  a_xy_max: 4.0                  # MPC_ACC_HOR
+routing: {}                      # overrides of swarm_sim.missions.RoutingParams
+intent:                          # swarm_sim.intents.IntentParams
+  lateral_buffer_m: 20
+  slack_s: 5                     # time slack each side ...
+  slack_per_min: 2               # ... plus 2 s per minute since release
+  max_piece_m: 50
+  max_piece_z_m: 10
+  vertical_buffer_m: 2.5          # 15 m layer step = 10 m v_sep + 2 x 2.5 m: adjacent layers certifiable
+  terminal_radius_m: 40          # boxes within this radius of the pad are "terminal" (hub sequencing, step 7)
+sim:
+  dt: 0.1
+  log_hz: 2
+  h_sep_m: 30                    # ASSUMPTION: loss of separation if horizontal < 30 m ...
+  v_sep_m: 10                    # ... AND vertical < 10 m
+  terminal_radius_m: 40
+policy: none                     # none | orca  (or --policy on the command line)
+orca:                            # swarm_sim.orca.OrcaParams (h_sep_m, v_sep_m, terminal_radius_m default to sim's)
+  tau_s: 10
+  sense_m: 250
+  h_margin_m: 5
+  v_margin_m: 3                  # vertical gate 13 m: below the 15 m layer step, so adjacent layers are ignored
+  min_alt_m: 15
+  priority_share: 0.25           # emergency takes 25 % of the avoidance, the other flight 75 %
+  corridor_m: 15                 # max cross-track offset; intent lateral buffer is 20 m
+  corridor_gain: 0.5
+  stall_s: 10                    # right of way after 10 s blocked (see swarm_sim/orca.py)
+  broadcast_rid: true            # cooperative traffic shares state via Remote ID; false = camera-only
+                                 # world (needs `sensing`), even cooperative targets are vision-tracked
+  descend_inhibit: false         # true for DAA runs: hold altitude rather than descend into a
+                                 # perceived conflict (horizontal ORCA cannot protect a descent);
+                                 # the hold is bounded by inhibit_max_s, then it descends anyway
+  vertical_escape: false         # true for DAA runs: climb/descend to a clear altitude when a
+                                 # non-cooperative (camera-tracked) conflict is horizontally
+                                 # unfixable and sits inside the vertical band, then resume the
+                                 # route; never fires against cooperative traffic (swarm_sim/orca.py)
+sensing: null                    # null: perfect broadcast | vision: camera model (docs/results/detect.md)
+# sensing:                       # swarm_sim.sensing.VisionParams; enables --sensing vision by default
+#   model: yolo26n
+#   precision: int8
+#   hfov_deg: 30                 # camera horizontal FOV; narrower sees farther (16 px bin edge ~34 m)
+scheduler: none                  # none | fcfs  (or --scheduler on the command line)
+scheduler_params:                # swarm_sim.scheduler.SchedulerParams (h_sep_m / v_sep_m default to sim's)
+  delay_step_s: 10
+  max_delay_s: 900               # deliveries / inspections without a certified plan by then are rejected
+  max_layer_bump: 2              # up to 2 extra same-direction layers (+30 m each) per transit leg
+  emergency_max_delay_s: 0       # emergencies are never ground-delayed
+  # emergency_preempt: true      # batch scheduler: an emergency with no certified plan displaces flights still on the ground
+                                 # (or --emergency-preempt); default false = it flies uncertified (milestone 4)
+  priority_max_delay_s: 30        # hubs reserve: an emergency that would fly uncertified may move others and wait <= 30 s

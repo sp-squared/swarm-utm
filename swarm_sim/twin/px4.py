@@ -178,7 +178,33 @@ class Px4Plant(Plant):
                 break
         await d.telemetry.set_rate_position_velocity_ned(self.rate_hz)
         await d.telemetry.set_rate_odometry(self.rate_hz)
+        await self._set_speed_limits(d, k)
         return d
+
+    async def _set_speed_limits(self, d, k: int):
+        """Give the autopilot the vehicle limits the planner assumes (PX4 defaults: 12 m/s, 3 m/s^2).
+
+        Only parameters that differ from the x500 defaults are written, so a default-speed run is untouched.
+        Without this a faster `vehicle:` section (e.g. configs/tier_a_fast.yaml) is silently capped by PX4.
+        """
+        dflt = VehicleParams()
+        wanted = (("MPC_XY_VEL_MAX", self.vp.v_xy_max, dflt.v_xy_max),
+                  ("MPC_ACC_HOR", self.vp.a_xy_max, dflt.a_xy_max),
+                  ("MPC_ACC_HOR_MAX", max(self.vp.a_xy_max, 5.0), 5.0),
+                  ("MPC_Z_VEL_MAX_UP", self.vp.v_up_max, dflt.v_up_max),
+                  ("MPC_Z_VEL_MAX_DN", self.vp.v_down_max, dflt.v_down_max))
+        for name, val, default in wanted:
+            if abs(val - default) < 1e-9:
+                continue
+            try:
+                await d.param.set_param_float(name, float(val))
+                got = await d.param.get_param_float(name)
+                if abs(got - val) > 1e-3:
+                    raise RuntimeError(f"read back {got}")
+                self.log(f"PX4 plant: vehicle {k} {name} = {val:g}")
+            except Exception as e:  # noqa: BLE001
+                self.log(f"PX4 plant: WARNING vehicle {k} could not set {name} = {val:g} ({e!r}); "
+                         f"PX4 will cap speed at its own limit")
 
     async def _main(self):
         systems = [await self._connect(k) for k in range(self.n)]

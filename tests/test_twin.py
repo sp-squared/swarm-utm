@@ -280,6 +280,39 @@ def test_verified_audit_of_twin_run(short_twin, tmp_path):
     assert a["claims"]["concurrent_pairs_with_certified_claim"] > 10
 
 
+def test_px4_plant_writes_only_the_speed_limits_that_differ_from_px4_defaults():
+    import asyncio
+    from dataclasses import replace
+
+    from swarm_sim.twin.px4 import Px4Plant
+    from swarm_sim.vehicle import VehicleParams
+
+    class FakeParam:
+        def __init__(self):
+            self.vals = {}
+
+        async def set_param_float(self, name, v):
+            self.vals[name] = v
+
+        async def get_param_float(self, name):
+            return self.vals[name]
+
+    class FakeDrone:
+        def __init__(self):
+            self.param = FakeParam()
+
+    def run(vp):
+        plant = Px4Plant.__new__(Px4Plant)          # no PX4 needed: only _set_speed_limits is exercised
+        plant.vp, plant.log = vp, lambda *_: None
+        d = FakeDrone()
+        asyncio.run(plant._set_speed_limits(d, 0))
+        return d.param.vals
+
+    assert run(VehicleParams()) == {}               # default x500: PX4 is left alone
+    fast = run(replace(VehicleParams(), v_xy_max=20.0, cruise_xy=16.0, a_xy_max=4.0))
+    assert fast == {"MPC_XY_VEL_MAX": 20.0, "MPC_ACC_HOR": 4.0}      # MPC_ACC_HOR_MAX stays at its default 5
+
+
 @pytest.mark.skipif(os.environ.get("RUN_PX4") != "1", reason="set RUN_PX4=1 (needs a PX4 SITL build, PX4_ROOT)")
 def test_px4_plant_flies_a_short_mission(air):  # pragma: no cover - integration
     from swarm_sim.twin.px4 import Px4Plant
