@@ -35,6 +35,9 @@ ap.add_argument("--gis", type=Path, nargs="+", metavar="GPKG",
                 help="GIS results to draw (gis/<tier-a run>/<run>.gpkg from scripts/gis_workflow.py); several: choose in the page")
 ap.add_argument("--rec-dir", type=Path, help="where the page's Record button writes frames and the MP4 "
                 "(default: <run>/cesium_rec; 'off' = no recording)")
+ap.add_argument("--start", type=float, default=0.0, metavar="S",
+                help="timeline start in sim seconds (default 0: drones wait on their pads until their own takeoff)")
+ap.add_argument("--first-flight", action="store_true", help="start the timeline at the first logged sample instead of --start")
 ap.add_argument("--open", action="store_true", help="open the page in the default browser")
 args = ap.parse_args()
 
@@ -56,7 +59,8 @@ print(f"{args.run.name}: t = {t0:.0f}..{t1:.0f} s, world {scene.air.name if scen
 if args.open:
     webbrowser.open(url)
 try:
-    asyncio.run(serve_replay(scene, args.host, args.ws_port, args.fps, args.rate, layers=layers))
+    asyncio.run(serve_replay(scene, args.host, args.ws_port, args.fps, args.rate, layers=layers,
+                             t_start=None if args.first_flight else args.start))
 except KeyboardInterrupt:
     pass
 finally:

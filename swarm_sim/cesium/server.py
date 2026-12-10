@@ -23,7 +23,9 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from ..viz.scene import EVENT_TOPICS, INTENT_TOPIC, Scene
+import numpy as np
+
+from ..viz.scene import EVENT_TOPICS, INTENT_TOPIC, Scene, VehicleView
 from . import protocol
 
 WEB_DIR = Path(__file__).with_name("web")
@@ -152,9 +154,13 @@ class ReplaySource:
 class Playback:
     """One client's clock over a replayed scene."""
 
-    def __init__(self, scene: Scene, speed: float = 1.0):
+    def __init__(self, scene: Scene, speed: float = 1.0, t_start: float | None = None):
+        """t_start: where the timeline begins. None = the first logged sample. An earlier time (0 s) adds a
+        lead-in: each drone is drawn on its first logged position (its pad) until its own data starts."""
         self.scene, self.speed, self.playing = scene, protocol.clamp_speed(speed), True
-        self.t0, self.t1 = scene.span()
+        s0, self.t1 = scene.span()
+        self.t0 = s0 if t_start is None else min(max(t_start, 0.0), self.t1)
+        self.preroll = self.t0 < s0
         self.t = self.t0
         self.last_t = self.t0 - 1e-6
         self.dirty = False                      # the clock jumped: boxes are due again
@@ -186,11 +192,16 @@ class Playback:
     def frame(self):
         f = self.scene.frame(self.t, since=self.last_t)
         self.last_t = self.t
+        if self.preroll:
+            for vid, ts in self.scene.est.t.items():
+                if ts and self.t < ts[0] and vid not in f.vehicles:
+                    f.vehicles[vid] = VehicleView(vid, np.array(self.scene.est.p[vid][0], float), np.zeros(3), True)
         return f
 
 
-async def _serve_replay(ws, scene: Scene, fps: float, speed: float, air_hello: dict, layers: list | None = None):
-    pb = Playback(scene, speed)
+async def _serve_replay(ws, scene: Scene, fps: float, speed: float, air_hello: dict, layers: list | None = None,
+                        t_start: float | None = None):
+    pb = Playback(scene, speed, t_start)
     await ws.send(protocol.dumps(air_hello))
     for ls in layers or []:
         await ws.send(protocol.dumps(protocol.layers_msg(ls)))
@@ -298,9 +309,10 @@ def _serve_fn():
 
 
 async def serve_replay(scene: Scene, host: str, port: int, fps: float = 20.0, speed: float = 1.0, ready=None,
-                       layers: list | None = None):
-    air_hello = protocol.hello(scene.air, scene.span(), "replay", fps)    # type: ignore[arg-type]
-    async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello, layers), host, port):
+                       layers: list | None = None, t_start: float | None = None):
+    span = Playback(scene, speed, t_start)
+    air_hello = protocol.hello(scene.air, (span.t0, span.t1), "replay", fps)    # type: ignore[arg-type]
+    async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello, layers, t_start), host, port):
         if ready:
             ready.set()
         await asyncio.Future()

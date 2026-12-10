@@ -16,6 +16,11 @@ $env:CESIUM_ION_TOKEN = "<your token>"          # https://ion.cesium.com/tokens
 python scripts/cesium_view.py runs_twin/redlands_downtown_px4gz_s1_x1_rl1 --open
 ```
 
+The timeline starts at t = 0 s by default (`--start S` changes it, `--first-flight` starts at the first logged sample):
+until a drone's own data begins it is drawn on its first logged position, its pad, at rest. The twin only logs a drone
+from its takeoff, so the first flight begins a minute or so in, and the pad display before a drone's spawn is for
+context, not a measurement.
+
 The page is on `http://127.0.0.1:8080` and the WebSocket on port 8765. Each browser tab has its own play / pause /
 seek / speed. Cameras: free, overview, chase, and a drone view (looking along the heading of the selected drone).
 The token is read from the environment and given only to the page through `/config.json`; the server binds to

@@ -96,6 +96,26 @@ def test_playback_controls(air):
     assert len(ev) == 1                                  # the alert at t = 5 s, once
 
 
+def test_playback_lead_in_starts_early_and_shows_the_pad(air):
+    sc = make_scene(air)                                  # the drone's data starts at t = 0
+    pb = Playback(sc, t_start=0.0)
+    assert pb.t0 == 0.0 and not pb.preroll
+    sc2 = Scene(air)                                      # data starts at t = 20 s
+    for k in range(5):
+        sc2.feed("/twin/state", 20.0 + k, {"vehicles": {"0": {"pos": [5.0 * k, 1.0, 2.0], "vel": [5, 0, 0],
+                                                            "conforming": True}}})
+    assert Playback(sc2).t0 == 20.0                       # default: first logged sample
+    pb = Playback(sc2, t_start=0.0)
+    assert pb.t0 == 0.0 and pb.t == 0.0 and pb.preroll
+    f = pb.frame()                                        # before its data: drawn at its first position, at rest
+    assert list(f.vehicles) == [0] and tuple(f.vehicles[0].pos) == (0.0, 1.0, 2.0) and not f.vehicles[0].vel.any()
+    pb.command({"cmd": "seek", "t": 22.0})
+    assert pb.frame().vehicles[0].pos[0] == pytest.approx(10.0)       # real data takes over
+    pb.command({"cmd": "restart"})
+    assert pb.t == 0.0
+    assert Playback(sc2, t_start=-5.0).t0 == 0.0 and Playback(sc2, t_start=999.0).t0 == pb.t1
+
+
 def test_page_config_and_http(monkeypatch):
     monkeypatch.setenv("CESIUM_ION_TOKEN", "tok123")
     monkeypatch.delenv("GOOGLE_MAPS_API_KEY", raising=False)
