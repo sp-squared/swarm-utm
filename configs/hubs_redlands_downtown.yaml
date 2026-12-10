@@ -1,0 +1,6 @@
+# Landing hubs for the downtown Redlands extract (data/worlds/redlands_downtown), local metres about the bbox centre
+# (34.0579805, -117.182504). Both sit on large surface parking lots, >= 38 m from any building and > 250 m from the
+# substation no-fly zone. They are study placements, not real depots.
+hubs:
+  - {name: west_hub, x: -406, y: 33,  pads: 6}   # lot west of downtown
+  - {name: east_hub, x: 418,  y: -41, pads: 4}   # lot east of downtown, near Redlands Plaza

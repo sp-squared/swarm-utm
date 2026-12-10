@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from swarm_sim.gis import analysis as A  # noqa: E402
 from swarm_sim.gis.layers import build_layers, load_run  # noqa: E402
-from swarm_sim.gis.workflow import process_run  # noqa: E402
+from swarm_sim.gis.workflow import clustering_verdict, process_run  # noqa: E402
 
 WORLD = ROOT / "data/worlds/mini_town"
 
@@ -142,6 +142,20 @@ def test_exposure_and_zones(run, layers):
     z, _ = A.zone_exposure(layers, A.service_areas(layers))
     assert z["req_n"].sum() == len(layers["requests"])
     assert abs(z["area_km2"].sum() * 1e6 - layers["extent"].area.iloc[0]) < 1.0       # Thiessen areas tile the extent
+    assert {"delay_mean_s", "delayed_share"} <= set(z.columns)
+
+
+def test_road_vs_drone_counts_ground_delay(run, layers):
+    od, summ = A.road_vs_drone(run, layers)
+    assert len(od) > 0 and np.allclose(od["e2e_s"], od["drone_s"] + od["delay_s"])
+    assert (od["delay_s"] >= 0).all() and summ["median_e2e_s"] >= summ["median_drone_s"] - 1e-9
+
+
+def test_clustering_verdict_needs_a_significant_z():
+    """Moran's I of ~0 must not be reported as clustering, whatever the permutation p-value says."""
+    assert clustering_verdict({"moran_I": 0.0025, "moran_z": 0.28, "moran_p": 0.049}) == "no significant clustering"
+    assert clustering_verdict({"moran_I": 0.3, "moran_z": 4.1}) == "clustered"
+    assert clustering_verdict({"moran_I": float("nan"), "moran_z": None}) == "no pattern (constant)"
 
 
 # ------------------------------------------------------------------ end to end
