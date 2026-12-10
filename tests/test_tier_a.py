@@ -84,6 +84,18 @@ def test_world_sdf_is_valid_xml(air, geom):
     assert bld.find(f"link/visual/geometry/{geom}") is not None and bld.find("link/collision") is not None
 
 
+def test_world_sdf_model_names_are_unique_when_osm_ids_repeat(air):
+    """OSM multipolygon parts share an id; Gazebo refuses two models with one name (Riverside)."""
+    import copy
+    a = copy.deepcopy(air)
+    a.buildings = list(a.buildings) + [copy.deepcopy(a.buildings[0]), copy.deepcopy(a.buildings[0])]
+    a.no_fly = list(a.no_fly) + [copy.deepcopy(a.no_fly[0])]
+    names = [m.get("name") for m in ET.fromstring(world_sdf(a)).find("world").findall("model")]
+    assert len(names) == len(set(names))
+    first = f"bldg_{a.buildings[0].osm_id}"
+    assert {first, first + "_p1", first + "_p2"} <= set(names)
+
+
 # ------------------------------------------------------------------ vehicle
 def test_vehicle_respects_limits():
     vp = VehicleParams()

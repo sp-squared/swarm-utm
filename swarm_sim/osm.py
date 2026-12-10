@@ -339,7 +339,7 @@ def _material(rgb, alpha=1.0):
             f"<specular>0.05 0.05 0.05 1</specular></material>{tr}")
 
 
-def _building_visual(b: Building, geometry: str) -> str:
+def _building_visual(b: Building, geometry: str, name: str | None = None) -> str:
     h = max(0.5, b.height - b.min_height)
     if geometry == "box":
         rect = Polygon(b.polygon).minimum_rotated_rectangle
@@ -355,7 +355,7 @@ def _building_visual(b: Building, geometry: str) -> str:
         pose = _pose(0, 0, b.min_height)
     shade = 0.55 + 0.25 * ((b.osm_id * 2654435761) % 1000) / 1000.0   # slight per-building variation
     return f"""
-    <model name="bldg_{b.osm_id}"><static>true</static><pose>{pose}</pose>
+    <model name="{name or f'bldg_{b.osm_id}'}"><static>true</static><pose>{pose}</pose>
       <link name="link">
         <visual name="v"><geometry>{geom}</geometry>{_material((shade, shade * 0.97, shade * 0.92))}</visual>
         <collision name="c"><geometry>{geom}</geometry></collision>
@@ -413,8 +413,15 @@ def world_sdf(air: Airspace, building_geometry: str = "polyline", road_width_m: 
     are then left out because the photo already shows the streets (`scripts/fetch_imagery.py`)."""
     cx, cy, size = ground_extent(air)
     parts = []
+    seen: dict[str, int] = {}
+
+    def unique(base: str) -> str:
+        """Gazebo refuses two models with one name. OSM multipolygons give several parts the same id."""
+        k = seen.get(base, 0)
+        seen[base] = k + 1
+        return base if k == 0 else f"{base}_p{k}"
     for b in air.buildings:
-        parts.append(_building_visual(b, building_geometry))
+        parts.append(_building_visual(b, building_geometry, unique(f"bldg_{b.osm_id}")))
     n_seg = 0
     road_vis = []
     for r in air.roads:
@@ -443,7 +450,7 @@ def world_sdf(air: Airspace, building_geometry: str = "polyline", road_width_m: 
         pts = "".join(f"<point>{x:.3f} {y:.3f}</point>" for x, y in n.polygon[:-1])
         ceil = min(n.ceiling, air.ceiling_m)
         parts.append(f"""
-    <model name="nofly_{n.osm_id}"><static>true</static><pose>{_pose(0, 0, n.floor)}</pose>
+    <model name="{unique(f'nofly_{n.osm_id}')}"><static>true</static><pose>{_pose(0, 0, n.floor)}</pose>
       <link name="link"><visual name="v"><geometry><polyline>{pts}<height>{ceil - n.floor:.1f}</height></polyline></geometry>
         {_material((0.9, 0.1, 0.1), alpha=0.15)}<cast_shadows>false</cast_shadows></visual></link>
     </model>""")
