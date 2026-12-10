@@ -47,6 +47,9 @@ def px4_root() -> Path:
 REARM_MAX_ALT_M = 1.0     # disarmed this close to the pad and never airborne: re-arm, do not give up
 REARM_TRIES = 3
 HEARTBEAT_S = 30.0
+NO_ARM_S = 30.0           # released this long ago and PX4 never reported armed: the vehicle is not going anywhere
+NO_LIFTOFF_S = 90.0       # armed and released this long ago but never above LIFTOFF_ALT_M: it did not take off
+LIFTOFF_ALT_M = 2.0
 DISARM_LANDED_S = 5.0     # disarmed this long, low, and PX4 still says in-air: it has landed (or crashed) there
 LOST_MIN_ALT_M = 3.0      # a disarm higher than this above the pad is a loss, not a touchdown
 
@@ -387,10 +390,19 @@ class Px4Plant(Plant):
                         continue
                     except Exception as e:  # noqa: BLE001
                         self.log(f"PX4 plant: vehicle {k} re-arm failed: {e}")
-                await self._lose(k, t, p, wi, ver, "disarmed in flight (failsafe or fault)", m)
+                why = ("disarmed in flight (failsafe or fault)" if latest["was_air"] else
+                       "disarmed on the pad before take-off, re-arm denied" if rearms else
+                       "disarmed on the pad before take-off")
+                await self._lose(k, t, p, wi, ver, why, m)
                 await self._end_streams(tasks)
                 return
             self._beat(k, t, p, latest, "flying", wi)
+            if not latest["was_air"]:
+                stall = self._stalled_on_pad(latest, t, m.release_t, p[2] - pad[2])
+                if stall:
+                    await self._lose(k, t, p, wi, ver, stall, m)
+                    await self._end_streams(tasks)
+                    return
             if self.faults:
                 await self._fire_faults(d, k, t)
             wi, hold_until, _adv = follow(m, wi, hold_until, p, t, self.sp)
@@ -454,6 +466,17 @@ class Px4Plant(Plant):
             self.beat[k] = t
             self.log(f"PX4 plant: t={t:7.1f} vehicle {k} {phase} wp {wi} alt {p[2] - self.origin[k][2]:5.1f} m "
                      f"armed={latest['armed']} in_air={latest['in_air']}")
+
+    @staticmethod
+    def _stalled_on_pad(latest, t, t_release, alt) -> str | None:
+        """Why a released vehicle will never fly, or None. Not armed long after release, or armed but never off the
+        ground: the plant would otherwise count it as flying until the run's time limit."""
+        age = t - t_release
+        if not latest["was_armed"] and age > NO_ARM_S:
+            return f"never armed ({age:.0f} s after release)"
+        if latest["was_armed"] and not latest["was_air"] and alt < LIFTOFF_ALT_M and age > NO_LIFTOFF_S:
+            return f"did not take off ({age:.0f} s after release)"
+        return None
 
     @staticmethod
     def _disarmed_in_air(latest, p, pad, landing=False) -> bool:

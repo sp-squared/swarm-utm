@@ -509,3 +509,17 @@ def test_twin_withdraws_a_lost_vehicle_and_carries_on(air, tmp_path):
     assert sum(s == "landed" for s in tw.status.values()) >= 5            # the others carried on and landed
     assert [k for k, s in tw.status.items() if s == "lost"] == [vid]
     assert vid not in tw.state.flying()
+
+
+def test_px4_plant_spots_a_released_vehicle_that_never_arms_or_never_lifts_off():
+    from swarm_sim.twin.px4 import Px4Plant
+    f = Px4Plant._stalled_on_pad
+    never = {"was_armed": False, "was_air": False}
+    armed = {"was_armed": True, "was_air": False}
+    air_ = {"was_armed": True, "was_air": True}
+    assert f(never, 120.0, 100.0, 0.0) is None                       # still within the arming allowance
+    assert "never armed" in f(never, 140.0, 100.0, 0.0)
+    assert f(armed, 150.0, 100.0, 0.0) is None                       # armed, still allowed to climb
+    assert "did not take off" in f(armed, 200.0, 100.0, 0.5)
+    assert f(armed, 200.0, 100.0, 30.0) is None                      # it is climbing
+    assert f(air_, 400.0, 100.0, 0.0) is None                        # has flown: other checks apply
