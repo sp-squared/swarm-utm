@@ -406,6 +406,7 @@ async function settle(maxMs) {
   const t0 = performance.now(); await sleep(60);
   while (performance.now() - t0 < maxMs) {
     if (idle(google) && idle(osm) && (!scene.globe.show || scene.globe.tilesLoaded)) break;
+    scene.requestRender();                           // in request-render mode tiles only progress on a render
     await sleep(60);
   }
   await sleep(40);
@@ -440,25 +441,37 @@ async function record() {
   if (!(t1 > t0)) { say("Record: the end time must be after the start time."); return; }
   const n = Math.floor((t1 - t0) * fps / rate) + 1;
   recording = true; stopRec = false; $("rec").textContent = "Stop";
-  const saved = [viewer.useBrowserRecommendedResolution, viewer.resolutionScale];
+  const saved = [viewer.useBrowserRecommendedResolution, viewer.resolutionScale, scene.requestRenderMode, scene.maximumRenderTimeChange];
   viewer.useBrowserRecommendedResolution = false; viewer.resolutionScale = 1;
+  scene.requestRenderMode = true; scene.maximumRenderTimeChange = Infinity;   // render only when asked: the page stays responsive
   applySize($("rsize").value);
   send({ cmd: "pause" });
   try {
     const s = await post("/rec/start");
     if (s.error) throw new Error(s.error);
-    let k = 0, waited = 0;
+    if ($("rwarm").checked) {                       // pass 1: fly the camera through the clip once, no capture, to fill the tile cache
+      const nw = Math.max(1, Math.floor((t1 - t0) / 2)) + 1;
+      for (let i = 0; i < nw && !stopRec; i++) {
+        const t = Math.min(t1, t0 + i * 2);
+        const w = waitFrame(t); send({ cmd: "seek", t }); await w; scene.requestRender();
+        await settle(wait * 2);
+        say(`Loading tiles along the path ${i + 1}/${nw} (once; the recording itself is faster after this)`);
+      }
+    }
+    let k = 0;
+    const acc = { seek: 0, tiles: 0, grab: 0, up: 0 };
     const start = performance.now();
     for (; k < n && !stopRec; k++) {
       const t = t0 + k * rate / fps;
-      const w = waitFrame(t); send({ cmd: "seek", t }); await w;
-      waited += await settle(wait);
-      const blob = await grab(burn, t, jpg);
-      const r = await post(`/rec/frame?s=${s.session}&n=${k + 1}`, blob);
+      let a = performance.now();
+      const w = waitFrame(t); send({ cmd: "seek", t }); await w; scene.requestRender(); acc.seek += performance.now() - a;
+      acc.tiles += await settle(wait);
+      a = performance.now(); const blob = await grab(burn, t, jpg); acc.grab += performance.now() - a;
+      a = performance.now(); const r = await post(`/rec/frame?s=${s.session}&n=${k + 1}`, blob); acc.up += performance.now() - a;
       if (r.error) throw new Error(r.error);
-      const per = (performance.now() - start) / (k + 1) / 1000;
-      say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s): ${per.toFixed(1)} s per frame, `
-        + `${(waited / (k + 1) / 1000).toFixed(1)} s of it waiting for tiles; about ${Math.ceil(per * (n - k - 1) / 60)} min to go`);
+      const per = (performance.now() - start) / (k + 1) / 1000, m = (x) => (x / (k + 1) / 1000).toFixed(1);
+      say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s): ${per.toFixed(1)} s per frame `
+        + `(seek ${m(acc.seek)}, tiles ${m(acc.tiles)}, render+encode ${m(acc.grab)}, upload ${m(acc.up)}); about ${Math.ceil(per * (n - k - 1) / 60)} min to go`);
     }
     const f = await post(`/rec/finish?s=${s.session}&fps=${fps}`);
     say(`Saved ${f.frames} frames to ${f.dir}\n${f.mp4 ? "Video: " + f.mp4 : f.note}`);
@@ -466,7 +479,8 @@ async function record() {
     say(`Recording stopped: ${e.message || e}`);
   } finally {
     recording = false; $("rec").textContent = "Record";
-    viewer.useBrowserRecommendedResolution = saved[0]; viewer.resolutionScale = saved[1]; applySize("window");
+    viewer.useBrowserRecommendedResolution = saved[0]; viewer.resolutionScale = saved[1];
+    scene.requestRenderMode = saved[2]; scene.maximumRenderTimeChange = saved[3]; applySize("window");
   }
 }
 $("rec").onclick = () => { if (recording) stopRec = true; else record(); };

@@ -46,6 +46,11 @@ frames are kept (encode them yourself: `ffmpeg -framerate 15 -i frame_%05d.png -
 
 * Files go to `<run>/cesium_rec/rec_<date>_<time>/` (`--rec-dir` to change it, `--rec-dir off` to disable). Uploads
   need a per-run key that only your own page can read, and the server accepts only PNGs into that folder.
+* **Load tiles first.** With a moving camera (chase, drone) every frame needs new tiles, and waiting for them is
+  most of the time. "Load tiles along the path first" runs the camera over the clip once without capturing (a frame
+  every 2 sim seconds) so the tiles are in the browser's cache; the recording pass is then much faster. A still
+  camera (overview) needs no new tiles at all. Judge the speed after ten frames, not two: the first frames carry
+  the start-up cost.
 * **If it is slow:** the message box shows the time per frame and how much of it is waiting for tiles. Mostly
   waiting: lower the "tile wait" (the longest the page waits per frame, default 6 s), use the low Quality setting, or
   keep the camera still (chase and drone cameras move into new tiles every frame). Mostly encoding or uploading: pick
