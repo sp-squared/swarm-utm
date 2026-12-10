@@ -9,6 +9,10 @@ accepted and its boxes join the accepted set.
 
 * Emergency flights are never ground-delayed: they try layer changes only, and if none certifies
   they fly anyway ("accepted_uncertified"), with their boxes added so later requests avoid them.
+  With `emergency_preempt` (batch `schedule` only) an emergency first tries to displace flights that are
+  still on the ground when it is requested: it takes the layer plan that conflicts with the fewest such
+  flights, and they are admitted again from that moment (ground delay, possibly rejected). Only if no plan
+  clears even then does it fly uncertified.
 * A delivery or inspection with no certified plan within `max_delay_s` is rejected (not flown).
 * Terminal boxes (take-off / landing columns at the pad) are excluded: hub sequencing is plan
   step 7.
@@ -44,6 +48,9 @@ class SchedulerParams:
     max_delay_s: float = 900.0
     max_layer_bump: int = 2               # extra same-direction layers per transit leg
     emergency_max_delay_s: float = 0.0
+    emergency_preempt: bool = False       # batch `schedule`: an emergency with no certified plan displaces flights still
+                                          # on the ground at its request time (they are admitted again, from then on)
+                                          # instead of flying uncertified; False keeps the milestone 4 behaviour
     priority_max_delay_s: float = 0.0     # reserve: an emergency that moves others may also wait this long on the ground
     reserve_fallback: bool = False        # reserve: no plan with a landing reservation within max_delay_s -> admit
                                           # without one (tactical sequencing only) instead of rejecting
@@ -205,10 +212,12 @@ class FcfsScheduler:
 
     # ------------------------------------------------------------------ admission
     def admit(self, m: Mission, key: int | None = None, now: float | None = None, ignore: np.ndarray | None = None,
-              max_delay_s: float | None = None):
+              max_delay_s: float | None = None, uncertified_ok: bool = True):
         """Search the earliest certified plan for request `m` against the registry; register it.
         Returns (variant or None, Decision, boxes). `now` (twin) delays the earliest departure to now.
-        `ignore`: registry rows left out of the search (emergency priority; the caller moves their owners)."""
+        `ignore`: registry rows left out of the search (emergency priority; the caller moves their owners).
+        `uncertified_ok=False`: an emergency without a certified plan is rejected here (nothing registered)
+        instead of flown uncertified, so the caller can try something else first."""
         acc = self.acc if ignore is None else self.acc[~ignore]
         key = m.id if key is None else key
         emergency = m.kind == "emergency"
@@ -239,7 +248,7 @@ class FcfsScheduler:
                     break
             if chosen:
                 break
-        if chosen is None and emergency and first_ok is not None:
+        if chosen is None and emergency and first_ok is not None and uncertified_ok:
             v, d, bo, bb = first_ok
             chosen = (v, d, bo, bb, self._boxes(v), "accepted_uncertified")
         if (chosen is None and self.p.terminal == "reserve" and self.p.reserve_fallback and not emergency
@@ -286,18 +295,68 @@ class FcfsScheduler:
         return v, "contingent", 0.0, cb
 
     # ------------------------------------------------------------------ batch (milestone 4)
+    def _preempt_owners(self, m: Mission, ground: set[int]):
+        """Owners (all in `ground`) whose accepted boxes the emergency `m` would have to displace, for the layer
+        plan that conflicts with the fewest of them (ties: the lowest bump); None if every plan also conflicts
+        with a flight that cannot be moved. The emergency is not ground-delayed."""
+        best = None
+        for bo, bb in _bumps(self.p.max_layer_bump):
+            v = variant(m, self.air, self.rp, 0.0, bo, bb)
+            if v is None:
+                continue
+            cb = self._boxes(v)
+            if len(cb) == 0:
+                continue
+            lo, hi = cb[:, 6].min(), cb[:, 7].max()
+            near = (self.acc[:, 7] >= lo) & (self.acc[:, 6] <= hi)
+            bad = np.zeros(len(self.acc), bool)
+            if near.any():
+                sep = separated_hv_matrix(cb, self.acc[near], self.h_mm, self.v_mm)
+                bad[np.flatnonzero(near)[~sep.all(axis=0)]] = True
+            owners = {int(o) for o in np.unique(self.owner[bad])}
+            if owners <= ground and (best is None or len(owners) < len(best)):
+                best = owners
+        return best
+
     def schedule(self, missions: list[Mission]) -> tuple[list[Mission], dict]:
         t_wall = time.time()
-        flown, decisions = [], []
-        for m in sorted(missions, key=lambda x: (x.release_t, x.id)):
-            v, dec, _ = self.admit(m)
-            decisions.append(dec)
-            if v is not None:
-                flown.append(v)
-        flown.sort(key=lambda x: x.release_t)        # renumber: ids must equal list positions in the sim
-        for i, v in enumerate(flown):
+        order = sorted(missions, key=lambda x: (x.release_t, x.id))
+        orig = {m.id: m for m in order}
+        flown: dict[int, Mission | None] = {}
+        decisions: dict[int, Decision] = {}
+        preempted: list[dict] = []
+        for m in order:
+            pre = self.p.emergency_preempt and m.kind == "emergency"
+            v, dec, _ = self.admit(m, uncertified_ok=not pre)
+            if v is None and pre:
+                ground = {k for k, f in flown.items() if f is not None and f.kind != "emergency"
+                          and f.release_t > m.release_t + self.p.delay_step_s}
+                owners = self._preempt_owners(m, ground) if ground else None
+                if owners:
+                    rows = np.isin(self.owner, list(owners))
+                    v, dec, _ = self.admit(m, ignore=rows, uncertified_ok=False)
+                if v is None:                       # nothing to displace, or still no plan: fly uncertified
+                    v, dec, _ = self.admit(m)
+                elif owners:
+                    moved = []
+                    for k in sorted(owners):
+                        self.withdraw(k)
+                    for k in sorted(owners, key=lambda k: (orig[k].release_t, k)):
+                        v2, d2, _ = self.admit(orig[k], now=m.release_t)
+                        flown[k], decisions[k] = v2, d2
+                        moved.append({"mission": k, "scheduled_t": d2.scheduled_t, "status": d2.status})
+                    preempted.append({"emergency": m.id, "moved": moved})
+            flown[m.id], decisions[m.id] = v, dec
+        kept = sorted((f for f in flown.values() if f is not None), key=lambda x: x.release_t)
+        for i, v in enumerate(kept):                 # renumber: ids must equal list positions in the sim
             v.id = i
-        return flown, self.report(decisions, len(missions), time.time() - t_wall)
+        rep = self.report([decisions[m.id] for m in order], len(missions), time.time() - t_wall)
+        if self.p.emergency_preempt:
+            rep["preempted"] = {"emergencies": len(preempted), "flights_moved": sum(len(p["moved"]) for p in preempted),
+                                "flights_rejected_after_move": sum(x["status"] == "rejected"
+                                                                   for p in preempted for x in p["moved"]),
+                                "events": preempted}
+        return kept, rep
 
     def report(self, decisions: list, requests: int, wall_s: float) -> dict:
         stat = {s: sum(x.status == s for x in decisions) for s in ("accepted", "accepted_uncertified", "rejected")}

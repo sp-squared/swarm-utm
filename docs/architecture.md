@@ -131,6 +131,17 @@ The search uses a vectorised Python reference by default (`--verified-search` us
 checker; `tests/test_scheduler.py` checks both give identical decisions). The audit re-checks every
 accepted pair with the verified checker afterwards, so the search is not trusted.
 
+**Emergency pre-emption (optional, batch `schedule` only).** By default an emergency that finds no certified plan
+flies uncertified. With `emergency_preempt: true` (or `run_tier_a.py --emergency-preempt`) it first looks for the
+layer plan that conflicts only with flights still on the ground at its request time (more than one `delay_step_s`
+before their take-off), displaces the fewest of them and admits those flights again from that moment (more ground
+delay, or rejection). If it conflicts with a flight already airborne it still flies uncertified, because an
+airborne flight cannot be moved. The report gains a `preempted` block (emergencies, flights moved, rejected after
+a move). On the Redlands extract at x5 it changed almost nothing: 0 flights moved in seeds 1 and 3, and in seed 2
+two moved, one of them was then rejected and one en-route event appeared. Most uncertified emergencies conflict with
+airborne traffic, so a different mechanism (holding departures ahead of a likely emergency, or a reserved
+emergency layer) is the next thing to try. The twin's reserve mode has its own priority logic (`twin/core.py`).
+
 ## Hub sequencing (milestone 5)
 
 Under 30 m / 10 m, every pad of a compact hub is within 30 m of every other, so the hub is one runway: two

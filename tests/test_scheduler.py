@@ -126,3 +126,36 @@ def test_verified_search_matches_reference(air, missions):
     _, r_ref = FcfsScheduler(air).schedule(copy.deepcopy(sub))
     _, r_ver = FcfsScheduler(air, checker=chk).schedule(copy.deepcopy(sub))
     assert r_ref["decisions"] == r_ver["decisions"]
+
+
+# ------------------------------------------------------------------ emergency pre-emption (batch schedule)
+def _certified_conflicts(sched, flown):
+    """Conflicts among the flown plans' certified boxes, leaving out uncertified emergencies (flown anyway)."""
+    cert = [v for v in flown if v.meta["schedule_status"] == "accepted"]
+    boxes = {v.id: sched._boxes(v) for v in cert}
+    return sum(sched._conflicts(b, np.vstack([x for k, x in boxes.items() if k != i] or [np.zeros((0, 8), np.int64)]))
+               for i, b in boxes.items())
+
+
+def test_emergency_preempt_displaces_ground_flights(air):
+    ms = generate_missions(air, {"delivery": 300, "emergency": 30, "inspection": 30}, 900, seed=3)
+    base = FcfsScheduler(air)
+    _, r0 = base.schedule(copy.deepcopy(ms))
+    pre = FcfsScheduler(air, params=SchedulerParams(emergency_preempt=True))
+    flown, r1 = pre.schedule(copy.deepcopy(ms))
+    st0 = {d["mission"]: d for d in r0["decisions"]}
+    st1 = {d["mission"]: d for d in r1["decisions"]}
+    ev = r1["preempted"]["events"]
+    assert ev and r1["preempted"]["flights_moved"] == sum(len(e["moved"]) for e in ev)
+    for e in ev:                                          # a certified emergency that was uncertified before
+        assert st0[e["emergency"]]["status"] == "accepted_uncertified" and st1[e["emergency"]]["status"] == "accepted"
+        t_req = st1[e["emergency"]]["requested_t"]
+        for mv in e["moved"]:                             # moved flights were on the ground, and fly after the request
+            assert st0[mv["mission"]]["scheduled_t"] > t_req and mv["scheduled_t"] >= t_req
+    assert _certified_conflicts(pre, flown) == 0
+
+
+def test_emergency_preempt_off_by_default(air):
+    ms = generate_missions(air, {"delivery": 300, "emergency": 30, "inspection": 30}, 900, seed=3)
+    _, r = FcfsScheduler(air).schedule(copy.deepcopy(ms))
+    assert "preempted" not in r and SchedulerParams().emergency_preempt is False

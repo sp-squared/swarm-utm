@@ -37,6 +37,8 @@ ap.add_argument("--sensing", choices=["broadcast", "vision"], help="overrides th
 ap.add_argument("--scheduler", choices=["none", "fcfs"], help="overrides the config's scheduler")
 ap.add_argument("--verified-search", action="store_true",
                 help="scheduler uses the Lean-verified C checker for its search (needs runtime/build)")
+ap.add_argument("--emergency-preempt", action="store_true",
+                help="scheduler: an emergency with no certified plan displaces flights still on the ground (run name gets -pre)")
 ap.add_argument("--out", type=Path, default=ROOT / "runs")
 args = ap.parse_args()
 
@@ -68,7 +70,8 @@ if sname == "fcfs":
     if args.verified_search:
         from runtime.utm_checker import VerifiedChecker
         chk = VerifiedChecker()
-    spar = SchedulerParams(**({"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m} | (cfg.get("scheduler_params") or {})))
+    spar = SchedulerParams(**({"h_sep_m": sp.h_sep_m, "v_sep_m": sp.v_sep_m} | (cfg.get("scheduler_params") or {})
+                              | ({"emergency_preempt": True} if args.emergency_preempt else {})))
     missions, sched_report = FcfsScheduler(air, vp, ip, rp, spar, chk).schedule(missions)
 for m in generate_intruders(air, intruder_rate, cfg["duration_s"], seed, rp):
     m.id = len(missions)                            # appended after scheduling: they never file
@@ -84,7 +87,7 @@ met |= {"world": air.name, "seed": seed, "rate_scale": args.rate_scale,
 stag = (f"-vis-{sensor.p.model}-{sensor.p.precision}"
         + ("-cust" if sensor.p.recall is not None or sensor.p.latency_ms is not None else "")) \
     if sensor is not None else ""
-tag = res.params["policy"] + stag + ("" if sname == "none" else f"-{sname}")
+tag = res.params["policy"] + stag + ("" if sname == "none" else f"-{sname}" + ("-pre" if args.emergency_preempt else ""))
 out = args.out / f"{air.name}_{tag}_s{seed}_x{args.rate_scale:g}"
 out.mkdir(parents=True, exist_ok=True)
 if sched_report is not None:
