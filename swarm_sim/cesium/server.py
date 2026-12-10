@@ -42,11 +42,12 @@ def page_config(ws_port: int, rec_key: str = "") -> dict:
 
 
 def encode_video(frames_dir: Path, fps: float, out: Path) -> str | None:
-    """MP4 from frame_00001.png ... with ffmpeg; None (frames are kept) if ffmpeg is missing or fails."""
+    """MP4 from frame_00001.png (or .jpg) ... with ffmpeg; None (frames are kept) if ffmpeg is missing or fails."""
     ff = shutil.which("ffmpeg")
     if ff is None:
         return None
-    cmd = [ff, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "frame_%05d.png"),
+    ext = "jpg" if any(frames_dir.glob("frame_*.jpg")) else "png"
+    cmd = [ff, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / f"frame_%05d.{ext}"),
            "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(out)]
     return str(out) if subprocess.run(cmd, check=False).returncode == 0 else None
 
@@ -72,7 +73,7 @@ class _PageHandler(SimpleHTTPRequestHandler):
             super().do_GET()
 
     def do_POST(self):  # noqa: N802
-        """Recording: /rec/start, /rec/frame?s=<session>&n=<number> (PNG body), /rec/finish?s=<session>&fps=<fps>.
+        """Recording: /rec/start, /rec/frame?s=<session>&n=<number> (PNG or JPEG body), /rec/finish?s=<session>&fps=<fps>.
         Needs the per-run key from /config.json, which other websites cannot read."""
         path, _, query = self.path.partition("?")
         q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
@@ -90,9 +91,10 @@ class _PageHandler(SimpleHTTPRequestHandler):
         if not _SESSION.match(sess) or not (self.rec_dir / sess).is_dir():
             return self._json({"error": "unknown session"}, 400)
         if path == "/rec/frame":
-            if not re.fullmatch(r"\d{1,6}", q.get("n", "")) or not body.startswith(b"\x89PNG"):
+            ext = "png" if body.startswith(b"\x89PNG") else "jpg" if body.startswith(b"\xff\xd8\xff") else None
+            if not re.fullmatch(r"\d{1,6}", q.get("n", "")) or ext is None:
                 return self._json({"error": "bad frame"}, 400)
-            (self.rec_dir / sess / f"frame_{int(q['n']):05d}.png").write_bytes(body)
+            (self.rec_dir / sess / f"frame_{int(q['n']):05d}.{ext}").write_bytes(body)
             return self._json({"ok": True})
         if path == "/rec/finish":
             try:
@@ -101,8 +103,8 @@ class _PageHandler(SimpleHTTPRequestHandler):
                 return self._json({"error": "bad fps"}, 400)
             d = self.rec_dir / sess
             mp4 = encode_video(d, fps, d / "cesium.mp4")
-            return self._json({"ok": True, "dir": str(d.resolve()), "frames": len(list(d.glob("frame_*.png"))),
-                               "mp4": mp4, "note": None if mp4 else "no ffmpeg (or it failed): the PNG frames are kept"})
+            return self._json({"ok": True, "dir": str(d.resolve()), "frames": len(list(d.glob("frame_*.png"))) + len(list(d.glob("frame_*.jpg"))),
+                               "mp4": mp4, "note": None if mp4 else "no ffmpeg (or it failed): the frames are kept"})
         return self._json({"error": "not found"}, 404)
 
     def log_message(self, *a):  # quiet

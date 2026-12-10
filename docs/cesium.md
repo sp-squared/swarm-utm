@@ -46,6 +46,10 @@ frames are kept (encode them yourself: `ffmpeg -framerate 15 -i frame_%05d.png -
 
 * Files go to `<run>/cesium_rec/rec_<date>_<time>/` (`--rec-dir` to change it, `--rec-dir off` to disable). Uploads
   need a per-run key that only your own page can read, and the server accepts only PNGs into that folder.
+* **If it is slow:** the message box shows the time per frame and how much of it is waiting for tiles. Mostly
+  waiting: lower the "tile wait" (the longest the page waits per frame, default 6 s), use the low Quality setting, or
+  keep the camera still (chase and drone cameras move into new tiles every frame). Mostly encoding or uploading: pick
+  jpg (several times faster than png) and 1280x720. Fewer frames also help: 8 fps at 2x sim speed.
 * Choose from / to (sim seconds), fps, the sim speed per video second, and a size (1280x720 and 1920x1080 are set by
   resizing the 3D view while recording; the "window" option uses your window). Frames are exactly one tile-load
   apart, so a 60 s flight at 15 fps takes minutes, mostly waiting for tiles. Use the chase, drone or overview camera

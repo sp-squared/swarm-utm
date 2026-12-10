@@ -401,20 +401,21 @@ function waitFrame(t, ms = 10000) {
     setTimeout(() => { const i = frameWaiters.indexOf(w); if (i >= 0) { frameWaiters.splice(i, 1); rej(new Error(`no frame at t=${t}`)); } }, ms);
   });
 }
-async function settle(maxMs = 20000) {
-  const t0 = performance.now(); await sleep(150);
+const idle = (t) => !t || !t.show || t.tilesLoaded || (t.statistics.numberOfPendingRequests === 0 && t.statistics.numberOfTilesProcessing === 0);
+async function settle(maxMs) {
+  const t0 = performance.now(); await sleep(60);
   while (performance.now() - t0 < maxMs) {
-    const ok = (!google || !google.show || google.tilesLoaded) && (!osm || !osm.show || osm.tilesLoaded) && (!scene.globe.show || scene.globe.tilesLoaded);
-    if (ok) break;
-    await sleep(100);
+    if (idle(google) && idle(osm) && (!scene.globe.show || scene.globe.tilesLoaded)) break;
+    await sleep(60);
   }
-  await sleep(100);
+  await sleep(40);
+  return performance.now() - t0;
 }
 function creditsLine() {
   const txt = (viewer.cesiumWidget.creditContainer.innerText || "").replace(/\s+/g, " ").trim();
   return `${google && google.show ? "Google | " : ""}${txt} | Cesium | Map data (c) OpenStreetMap contributors`;
 }
-function grab(burn, t) {
+function grab(burn, t, jpg) {
   viewer.render();
   const cv = scene.canvas, out = document.createElement("canvas");
   out.width = cv.width; out.height = cv.height;
@@ -428,12 +429,13 @@ function grab(burn, t) {
     ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(0, 0, fs * 9, fs * 1.8);
     ctx.fillStyle = "#fff"; ctx.fillText(`t = ${t.toFixed(1)} s`, fs * 0.6, fs * 0.9);
   }
-  return new Promise((r) => out.toBlob(r, "image/png"));
+  return new Promise((r) => (jpg ? out.toBlob(r, "image/jpeg", 0.93) : out.toBlob(r, "image/png")));
 }
-const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Rec-Key": cfg.recKey, "Content-Type": body ? "image/png" : "application/json" }, body: body || "{}" }).then((r) => r.json());
+const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Rec-Key": cfg.recKey, "Content-Type": body ? body.type : "application/json" }, body: body || "{}" }).then((r) => r.json());
 async function record() {
   if (recording) return;
   const fps = Number($("rfps").value) || 15, rate = Number($("rrate").value) || 1, burn = $("rburn").checked;
+  const jpg = $("rfmt").value === "jpg", wait = (Number($("rwait").value) || 6) * 1000;
   const [a, b] = hello.span, t0 = Math.max(a, Number($("rt0").value)), t1 = Math.min(b, Number($("rt1").value));
   if (!(t1 > t0)) { say("Record: the end time must be after the start time."); return; }
   const n = Math.floor((t1 - t0) * fps / rate) + 1;
@@ -445,15 +447,18 @@ async function record() {
   try {
     const s = await post("/rec/start");
     if (s.error) throw new Error(s.error);
-    let k = 0;
+    let k = 0, waited = 0;
+    const start = performance.now();
     for (; k < n && !stopRec; k++) {
       const t = t0 + k * rate / fps;
       const w = waitFrame(t); send({ cmd: "seek", t }); await w;
-      await settle();
-      const blob = await grab(burn, t);
+      waited += await settle(wait);
+      const blob = await grab(burn, t, jpg);
       const r = await post(`/rec/frame?s=${s.session}&n=${k + 1}`, blob);
       if (r.error) throw new Error(r.error);
-      say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s)`);
+      const per = (performance.now() - start) / (k + 1) / 1000;
+      say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s): ${per.toFixed(1)} s per frame, `
+        + `${(waited / (k + 1) / 1000).toFixed(1)} s of it waiting for tiles; about ${Math.ceil(per * (n - k - 1) / 60)} min to go`);
     }
     const f = await post(`/rec/finish?s=${s.session}&fps=${fps}`);
     say(`Saved ${f.frames} frames to ${f.dir}\n${f.mp4 ? "Video: " + f.mp4 : f.note}`);

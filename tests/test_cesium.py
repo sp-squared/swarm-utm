@@ -194,11 +194,13 @@ def test_recording_endpoints(tmp_path, monkeypatch):
         png = b"\x89PNG\r\n\x1a\nxxxx"
         assert _post(port, f"/rec/frame?s={s['session']}&n=7", png, key)[0] == 200
         assert (tmp_path / s["session"] / "frame_00007.png").read_bytes() == png
+        assert _post(port, f"/rec/frame?s={s['session']}&n=8", b"\xff\xd8\xff\xe0jpeg", key)[0] == 200
+        assert (tmp_path / s["session"] / "frame_00008.jpg").exists()
         assert _post(port, f"/rec/frame?s={s['session']}&n=7", b"not a png", key)[0] == 400
         assert _post(port, f"/rec/frame?s={s['session']}&n=../x", png, key)[0] == 400
         assert _post(port, "/rec/frame?s=../../evil&n=1", png, key)[0] == 400
         code, f = _post(port, f"/rec/finish?s={s['session']}&fps=15", b"", key)
-        assert code == 200 and f["frames"] == 1 and f["mp4"] is None and "PNG frames are kept" in f["note"]
+        assert code == 200 and f["frames"] == 2 and f["mp4"] is None and "frames are kept" in f["note"]
     finally:
         srv.shutdown()
     srv2 = start_page_server("127.0.0.1", 0, 9000)                          # no rec_dir: recording off

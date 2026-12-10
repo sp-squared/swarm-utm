@@ -58,6 +58,8 @@
     <legend>Record</legend>
     <label>From / to (s) <span><input type="number" id="rt0" style="width:56px"> <input type="number" id="rt1" style="width:56px"></span></label>
     <label>fps / sim speed <span><input type="number" id="rfps" value="15" min="1" max="60" style="width:44px"> <input type="number" id="rrate" value="1" min="0.1" step="0.5" style="width:44px"></span></label>
+    <label>Format / tile wait (s) <span><select id="rfmt"><option value="png">png</option><option value="jpg">jpg (faster)</option></select>
+      <input type="number" id="rwait" value="6" min="1" max="60" style="width:44px"></span></label>
     <label>Size <select id="rsize"><option value="1280x720">1280x720</option><option value="1920x1080">1920x1080</option><option value="window">window</option></select></label>
     <label><span><input type="checkbox" id="rburn" checked> burn in credits and time</span><button id="rec">Record</button></label>
   </fieldset>
