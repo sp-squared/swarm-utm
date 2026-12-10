@@ -447,6 +447,13 @@ function gpuName() {
     return ext ? gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) : "unknown";
   } catch (e) { return "unknown"; }
 }
+const SOFTWARE_GPU = /basic render|swiftshader|llvmpipe|softpipe|software/i;
+// Why the GPU can't be used right now, or "" if it looks fine. Brave may hide the name ("Brave"/"unknown"); that is not treated as a problem.
+function gpuProblem() {
+  try { if (scene.context._gl.isContextLost()) return "the WebGL context was lost (the GPU was reset, often from running out of GPU memory)"; } catch (e) { /* ignore */ }
+  const name = gpuName();
+  return SOFTWARE_GPU.test(name) ? `the browser is drawing on the CPU (${name}), not the NVIDIA GPU` : "";
+}
 async function grab(burn, t, jpg) {
   let a = performance.now();
   viewer.render();
@@ -478,6 +485,11 @@ async function record() {
   const [a, b] = hello.span, t0 = Math.max(a, Number($("rt0").value)), t1 = Math.min(b, Number($("rt1").value));
   if (!(t1 > t0)) { say("Record: the end time must be after the start time."); return; }
   const n = Math.floor((t1 - t0) * fps / rate) + 1;
+  const bad = gpuProblem();
+  if (bad) {
+    say(`Recording not started: ${bad}.\nA recording on the CPU would take hours. Quit the browser completely (check the system tray), reopen it, and check brave://gpu or chrome://gpu: WebGL must say "Hardware accelerated".`);
+    return;
+  }
   recording = true; stopRec = false; $("rec").textContent = "Stop";
   const saved = [viewer.useBrowserRecommendedResolution, viewer.resolutionScale, scene.requestRenderMode, scene.maximumRenderTimeChange];
   viewer.useBrowserRecommendedResolution = false; viewer.resolutionScale = 1;
@@ -505,7 +517,12 @@ async function record() {
     for (const key in gt) gt[key] = 0;
     const info = `GPU: ${gpuName()}; canvas ${scene.canvas.width}x${scene.canvas.height}; ${jpg ? "jpg" : "png"}`;
     const start = performance.now();
+    let abortMsg = "";
     for (; k < n && !stopRec; k++) {
+      if (k % 10 === 0 && k > 0) {                  // re-check now and then: the browser can fall back to the CPU mid-run
+        const p = gpuProblem();
+        if (p) { abortMsg = `Stopped early at frame ${k} of ${n}: ${p}. The frames so far are saved.`; break; }
+      }
       const t = t0 + k * rate / fps;
       let a = performance.now();
       const w = waitFrame(t); send({ cmd: "seek", t }); await w; scene.requestRender(); acc.seek += performance.now() - a;
@@ -520,7 +537,7 @@ async function record() {
         + `Tile wait ran out on ${capped} of ${k + 1} frames (last: ${lastSettle.pend} requests pending, ${lastSettle.proc} tiles processing)`);
     }
     const f = await post(`/rec/finish?s=${s.session}&fps=${fps}`);
-    say(`Saved ${f.frames} frames to ${f.dir}\n${f.mp4 ? "Video: " + f.mp4 : f.note}`);
+    say(`${abortMsg ? abortMsg + "\n" : ""}Saved ${f.frames} frames to ${f.dir}\n${f.mp4 ? "Video: " + f.mp4 : f.note}`);
   } catch (e) {
     say(`Recording stopped: ${e.message || e}`);
   } finally {
