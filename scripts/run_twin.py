@@ -268,6 +268,8 @@ elif args.plant in ("px4", "px4gz"):
     rep["plant_truth"] = {"completed": sum(s == "landed" for s in plant.state), "speed_factor": plant.speed,
                           "simulator": "gazebo" if args.plant == "px4gz" else "sih",
                           "note": "Tier B truth = PX4 EKF local position at telemetry rate"}
+    from swarm_sim.twin.px4 import tilt_summary
+    rep["plant_truth"]["tilt_deg"] = tilt_summary(plant.tilt)       # a steady wind shows here even when tracking is perfect
 else:
     rep["shadow_mode_commands_ignored"] = len(plant.ignored)
 (out / "report.json").write_text(json.dumps(rep, indent=1, default=float))

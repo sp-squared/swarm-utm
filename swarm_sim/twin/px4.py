@@ -44,6 +44,24 @@ def px4_root() -> Path:
                             "`make px4_sitl_default` (Docker: service px4)")
 
 
+def tilt_deg(roll_deg: float, pitch_deg: float) -> float:
+    """Angle between the vehicle's up axis and vertical, from its roll and pitch."""
+    c = math.cos(math.radians(roll_deg)) * math.cos(math.radians(pitch_deg))
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def tilt_summary(samples) -> dict:
+    """{vid: {"samples", "p50", "p95", "max"}} of tilt (deg) from (t, vid, tilt) samples taken while flying.
+    A vehicle that leans into a steady wind shows it here even when its position tracking stays perfect."""
+    out: dict[int, dict] = {}
+    for vid in sorted({int(v) for _, v, _ in samples}):
+        a = np.array([x for _, v, x in samples if int(v) == vid and x is not None], float)
+        if a.size:
+            out[vid] = {"samples": int(a.size), "p50": round(float(np.percentile(a, 50)), 2),
+                        "p95": round(float(np.percentile(a, 95)), 2), "max": round(float(a.max()), 2)}
+    return out
+
+
 class Px4Plant(Plant):
     name = "px4"
 
@@ -57,6 +75,7 @@ class Px4Plant(Plant):
         #   {"kind": "motor_off", "vid": 1, "t": 100, "motor": 1}   PX4 failure injection: motor 1 stops
         self.faults = [dict(f) for f in faults]
         self.fault_log: list = []
+        self.tilt: list = []                           # (t, vid, tilt deg) while flying
         self.speed, self.rate_hz, self.sp_hz = speed_factor, rate_hz, setpoint_hz
         self.workdir, self.model, self.log = Path(workdir), model, log
         self.arm_lead = arm_lead_s                     # arm and hold in offboard this long before release (spool-up)
@@ -183,6 +202,10 @@ class Px4Plant(Plant):
                 break
         await d.telemetry.set_rate_position_velocity_ned(self.rate_hz)
         await d.telemetry.set_rate_odometry(self.rate_hz)
+        try:
+            await d.telemetry.set_rate_attitude_euler(self.rate_hz)
+        except Exception:  # noqa: BLE001 - older MAVSDK: the tilt statistic is simply left out
+            pass
         await self._set_speed_limits(d, k)
         await self._prepare_faults(d, k)
         return d
@@ -254,7 +277,7 @@ class Px4Plant(Plant):
 
     async def _vehicle(self, k: int, d):
         from mavsdk.offboard import VelocityNedYaw
-        latest = {"pv": None, "t": None, "in_air": False}
+        latest = {"pv": None, "t": None, "in_air": False, "tilt": None}
 
         async def odo():
             async for o in d.telemetry.odometry():
@@ -274,7 +297,14 @@ class Px4Plant(Plant):
             async for a in d.telemetry.in_air():
                 latest["in_air"] = a
 
-        tasks = [asyncio.ensure_future(f()) for f in (odo, pvs, air)]
+        async def att():
+            try:
+                async for a in d.telemetry.attitude_euler():
+                    latest["tilt"] = tilt_deg(a.roll_deg, a.pitch_deg)
+            except Exception:  # noqa: BLE001 - no attitude stream: no tilt statistic
+                pass
+
+        tasks = [asyncio.ensure_future(f()) for f in (odo, pvs, air, att)]
         while latest["t"] is None or latest["pv"] is None:
             await asyncio.sleep(0.05)
         # wait for a mission and its release time
@@ -333,6 +363,7 @@ class Px4Plant(Plant):
                 last_tx = t
                 self.q.put(Telemetry(k, t, p, v, "flying", wi, hold_until, int(ver)))
                 self.track.append((t, k, *p))
+                self.tilt.append((t, k, latest["tilt"]))
                 self.last_pos[k] = p
             await asyncio.sleep(period)
         # final approach: PX4 LAND mode
@@ -345,6 +376,7 @@ class Px4Plant(Plant):
                 last_tx = t
                 self.q.put(Telemetry(k, t, p, v, "flying", len(m.waypoints) - 1, -1.0, int(ver)))
                 self.track.append((t, k, *p))
+                self.tilt.append((t, k, latest["tilt"]))
                 self.last_pos[k] = p
             await asyncio.sleep(period)
         p, v = enu()

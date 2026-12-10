@@ -111,6 +111,10 @@ first copies the x500 models into the work directory with the flag added (PX4's 
 always be compared with a calm run of the same flights. `motor_off` is accepted by PX4 v1.16.2 but has no effect in
 its Gazebo bridge (the run stays calm; `disturbances.faults` still says `ok`), so only `slow` is a working fault there.
 
+PX4 holds the commanded velocity, so a steady wind is absorbed by leaning into it and tracking stays perfect until the
+controller saturates. `report.json` therefore also carries `plant_truth.tilt_deg` (median, 95th percentile and
+maximum tilt per vehicle): compare it with a calm run of the same flights to see whether the wind acts.
+
 ## Results and limits
 
 Results: `docs/results/milestone4_5.md`. Known limits:

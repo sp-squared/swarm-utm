@@ -403,6 +403,19 @@ def test_wind_runs_use_a_patched_copy_of_the_x500_models(tmp_path):
     assert calm.gz_env == {"PX4_GZ_MODELS": str(models)}
 
 
+def test_tilt_is_zero_level_and_summarised_per_vehicle():
+    from swarm_sim.twin.px4 import tilt_deg, tilt_summary
+    assert tilt_deg(0.0, 0.0) == pytest.approx(0.0)
+    assert tilt_deg(10.0, 0.0) == pytest.approx(10.0)
+    assert tilt_deg(-10.0, 0.0) == pytest.approx(10.0)
+    assert tilt_deg(10.0, 10.0) == pytest.approx(14.1, abs=0.05)          # tilts add roughly in quadrature
+    samples = [(0.0, 0, 1.0), (1.0, 0, 3.0), (2.0, 0, 2.0), (0.0, 1, 10.0), (1.0, 1, None)]
+    out = tilt_summary(samples)
+    assert out[0] == {"samples": 3, "p50": 2.0, "p95": 2.9, "max": 3.0}
+    assert out[1]["samples"] == 1 and out[1]["max"] == 10.0                # samples without attitude are skipped
+    assert tilt_summary([]) == {}
+
+
 def test_run_twin_rejects_a_malformed_fault_spec():
     r = subprocess.run([sys.executable, str(ROOT / "scripts/run_twin.py"), "--world", str(ROOT / "data/worlds/mini_town"),
                         "--plant", "px4gz", "--fault", "gremlin:1:2"], capture_output=True, text=True, cwd=ROOT)
