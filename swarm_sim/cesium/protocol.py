@@ -66,6 +66,11 @@ def boxes_msg(t: float, intents: list[IntentView], certified_only: bool = False)
                   for b in sel]}
 
 
+def layers_msg(layers: dict) -> dict:
+    """A GIS layer set (swarm_sim.cesium.gislayers.load_layers), sent once after hello in replay mode."""
+    return {"type": "layers", **layers}
+
+
 def dumps(msg: dict) -> str:
     return json.dumps(msg, separators=(",", ":"), default=float)
 

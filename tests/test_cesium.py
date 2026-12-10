@@ -3,6 +3,7 @@ import asyncio
 import json
 import math
 import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -167,3 +168,102 @@ def test_live_hub_clock_and_feed(air):
     assert hub.t <= 3.0 + 1e-9
     f = sc.frame(hub.t)
     assert f.vehicles[0].pos[0] == pytest.approx(30.0)
+
+
+# ------------------------------------------------------------------ recording endpoints
+def _post(port, path, body=b"{}", key="k"):
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}", data=body, method="POST",
+                                 headers={"X-Rec-Key": key, "Content-Type": "application/octet-stream"})
+    try:
+        with urllib.request.urlopen(req) as r:
+            return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        return e.code, json.loads(e.read())
+
+
+def test_recording_endpoints(tmp_path, monkeypatch):
+    monkeypatch.setattr("swarm_sim.cesium.server.encode_video", lambda d, fps, out: None)
+    srv = start_page_server("127.0.0.1", 0, 9000, tmp_path)
+    try:
+        port = srv.server_address[1]
+        key = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/config.json").read())["recKey"]
+        assert key and json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/config.json").read())["recording"]
+        assert _post(port, "/rec/start", key="wrong")[0] == 403            # no key, no write
+        code, s = _post(port, "/rec/start", key=key)
+        assert code == 200 and (tmp_path / s["session"]).is_dir()
+        png = b"\x89PNG\r\n\x1a\nxxxx"
+        assert _post(port, f"/rec/frame?s={s['session']}&n=7", png, key)[0] == 200
+        assert (tmp_path / s["session"] / "frame_00007.png").read_bytes() == png
+        assert _post(port, f"/rec/frame?s={s['session']}&n=7", b"not a png", key)[0] == 400
+        assert _post(port, f"/rec/frame?s={s['session']}&n=../x", png, key)[0] == 400
+        assert _post(port, "/rec/frame?s=../../evil&n=1", png, key)[0] == 400
+        code, f = _post(port, f"/rec/finish?s={s['session']}&fps=15", b"", key)
+        assert code == 200 and f["frames"] == 1 and f["mp4"] is None and "PNG frames are kept" in f["note"]
+    finally:
+        srv.shutdown()
+    srv2 = start_page_server("127.0.0.1", 0, 9000)                          # no rec_dir: recording off
+    try:
+        p2 = srv2.server_address[1]
+        assert not json.loads(urllib.request.urlopen(f"http://127.0.0.1:{p2}/config.json").read())["recording"]
+        assert _post(p2, "/rec/start", key="")[0] == 403
+    finally:
+        srv2.shutdown()
+
+
+def test_seek_makes_boxes_due_again(air):
+    pb = Playback(make_scene(air))
+    assert not pb.dirty
+    pb.command({"cmd": "seek", "t": 3.0})
+    assert pb.dirty and pb.last_t == 3.0
+    pb.dirty = False
+    pb.command({"cmd": "restart"})
+    assert pb.dirty and pb.t == pb.t0
+
+
+# ------------------------------------------------------------------ GIS layers
+def test_gis_layers_roundtrip(air, tmp_path):
+    gpd = pytest.importorskip("geopandas")
+    pytest.importorskip("pyproj")
+    from pyproj import Transformer
+    from shapely.geometry import Point, Polygon
+
+    from swarm_sim.cesium.gislayers import load_layers
+    from swarm_sim.osm import LocalFrame
+
+    fr = LocalFrame(air.origin["lat"], air.origin["lon"])
+    zone = int((air.origin["lon"] + 180) // 6) + 1
+    crs = f"EPSG:326{zone:02d}"
+    to_utm = Transformer.from_crs(4326, crs, always_xy=True)
+
+    def utm(x, y):
+        lat, lon = fr.to_latlon(x, y)
+        return to_utm.transform(float(lon), float(lat))
+
+    def poly(x, y, s):
+        return Polygon([utm(x, y), utm(x + s, y), utm(x + s, y + s), utm(x, y + s)])
+
+    gpkg = tmp_path / "run.gpkg"
+    kw = {"driver": "GPKG"}
+    gpd.GeoDataFrame({"mission_a": [0], "mission_b": [1], "kind_a": ["delivery"], "kind_b": ["emergency"],
+                      "t_start": [10.0], "t_end": [12.0], "min_dist_m": [20.0], "z_m": [31.5], "terminal": [False],
+                      "nearest_hub": ["west_depot"]}, geometry=[Point(utm(100, 50))], crs=crs).to_file(gpkg, layer="los_events", **kw)
+    gpd.GeoDataFrame({"los_all": [3.0], "los_enroute": [1.0], "los_terminal": [2.0], "traffic_s": [9.0], "delay_idw_s": [5.0],
+                      "los_all_class": ["hot99"], "los_enroute_class": ["ns"], "los_terminal_class": ["ns"],
+                      "traffic_s_class": ["ns"]}, geometry=[poly(0, 0, 50)], crs=crs).to_file(gpkg, layer="grid", **kw)
+    gpd.GeoDataFrame({"osm_id": [5, 6], "height_m": [12.0, 8.0], "overflights": [4, 0], "ovf_delivery": [3, 0],
+                      "ovf_emergency": [1, 0], "ovf_inspection": [0, 0]},
+                     geometry=[poly(10, 10, 20), poly(60, 60, 10)], crs=crs).to_file(gpkg, layer="buildings", **kw)
+    gpd.GeoDataFrame({"lateral_m": [20.0]}, geometry=[poly(-20, -20, 200)], crs=crs).to_file(gpkg, layer="corridor", **kw)
+    gpd.GeoDataFrame({"hub": ["west_depot"], "radius_m": [40.0]}, geometry=[poly(-40, -40, 80)], crs=crs).to_file(
+        gpkg, layer="hub_buffers", **kw)
+
+    L = load_layers(gpkg, air)
+    assert L["name"] == "run" and L["counts"] == {"los": 1, "los_terminal": 0, "cells": 1, "buildings_overflown": 1}
+    ev = L["los"][0]
+    assert ev["p"] == pytest.approx([100.0, 50.0, 31.5], abs=0.05) and ev["terminal"] is False and ev["b"] == "emergency"
+    assert L["cells"][0]["los_all_class"] == "hot99" and len(L["cells"][0]["ring"]) == 4
+    assert np.array(L["cells"][0]["ring"]).min(axis=0) == pytest.approx([0, 0], abs=0.1)
+    b = L["buildings"][0]
+    assert b["id"] == 5 and b["n"] == 4 and b["by"] == [3, 1, 0] and b["h"] == 12.0      # the unflown one is left out
+    assert len(L["corridor"]) == 1 and L["rings"][0]["radius"] == 40.0
+    json.loads(protocol.dumps(protocol.layers_msg(L)))

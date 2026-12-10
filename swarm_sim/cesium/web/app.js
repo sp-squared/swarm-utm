@@ -42,6 +42,12 @@ const staticEnts = [];
 let camMode = "free", camFollow = null, droneSize = 6;
 let lastClock = null;
 const scratch = new C.Cartesian3();
+let ready = false, recording = false, stopRec = false;
+let frameWaiters = [];
+const gisSets = new Map();     // name -> layer set from the server (--gis)
+const gisEnts = { cells: [], bld: [], corr: [], rings: [] };
+let losPrims = [], losPoints = null, lastT = 0;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // ------------------------------------------------------------------ coordinates
 function localToCarto(x, y) {
@@ -177,6 +183,7 @@ function onFrame(m) {
       vehicle(v.id).pred = pts;
     }
   }
+  lastT = m.t; updateLos();
   const nc = m.veh.filter((v) => !v.ok).length;
   $("stats").textContent = `t = ${m.t.toFixed(1)} s   flying ${m.veh.length}   non-conforming ${nc}`;
   for (const e of m.ev || []) {
@@ -207,7 +214,7 @@ function onBoxes(m) {
 const angDiff = (a, b) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
 scene.preRender.addEventListener((_s, time) => {
   const now = performance.now(), dt = Math.min(0.1, (now - (onFrame.prev || now)) / 1000); onFrame.prev = now;
-  const k = 1 - Math.exp(-dt * 14), kh = 1 - Math.exp(-dt * 4);
+  const k = recording ? 1 : 1 - Math.exp(-dt * 14), kh = recording ? 1 : 1 - Math.exp(-dt * 4);
   for (const s of veh.values()) {
     if (!s.target) continue;
     C.Cartesian3.lerp(s.cart, s.target, k, s.cart);
@@ -254,7 +261,14 @@ function connect() {
       await setLayers($("layers").value);
       setCamera($("cam").value === "free" ? "overview" : $("cam").value);
       if ($("cam").value === "free") $("cam").value = "overview";
-    } else if (m.type === "frame" && enu0) onFrame(m);
+      ready = true; populateGis();
+      $("recbox").style.display = m.mode === "replay" && cfg.recording ? "" : "none";
+      $("rt0").value = m.span[0].toFixed(0); $("rt1").value = m.span[1].toFixed(0);
+    } else if (m.type === "layers") { gisSets.set(m.name, m); if (ready) populateGis(); }
+    else if (m.type === "frame" && enu0) {
+      onFrame(m);
+      frameWaiters = frameWaiters.filter((w) => { if (Math.abs(m.t - w.t) < 0.02) { w.res(m); return false; } return true; });
+    }
     else if (m.type === "boxes" && enu0) onBoxes(m);
     else if (m.type === "clock") {
       lastClock = m; $("play").textContent = m.playing ? "Pause" : "Play";
@@ -275,7 +289,7 @@ $("veh").onchange = () => { camFollow = Number($("veh").value); };
 $("layers").onchange = () => setLayers($("layers").value);
 $("quality").onchange = applyQuality;
 $("dsize").onchange = () => { droneSize = Number($("dsize").value) || 6; };
-$("goff").onchange = () => { offset = Number($("goff").value) || 0; if (hello) buildStatic(); };
+$("goff").onchange = () => { offset = Number($("goff").value) || 0; if (hello) { buildStatic(); rebuildGis(); } };
 $("boxes").onchange = () => { if (!$("boxes").checked) boxEnts.forEach((e) => { e.show = false; }); };
 $("align").onclick = async () => {
   if (!hello || !scene.sampleHeightSupported) { say("Aligning needs the photorealistic tiles to be loaded."); return; }
@@ -284,8 +298,172 @@ $("align").onclick = async () => {
   try {
     const [r] = await scene.sampleHeightMostDetailed([new C.Cartographic(c.longitude, c.latitude)]);
     if (r.height === undefined) { say("No tile height at the first hub yet; move the camera closer and retry."); return; }
-    offset += r.height - groundAt(h.x, h.y) + h.z; $("goff").value = offset.toFixed(1); buildStatic();
+    offset += r.height - groundAt(h.x, h.y) + h.z; $("goff").value = offset.toFixed(1); buildStatic(); rebuildGis();
     say(`Ground aligned to the tiles at ${h.name} (offset ${offset.toFixed(1)} m). Check it visually: a roof or tree can skew it.`);
   } catch (e) { say(`Align failed: ${e.message || e}`); }
 };
+
+// ------------------------------------------------------------------ GIS layers (--gis)
+const ringPos = (ring) => ring.map(([x, y]) => { const c = localToCarto(x, y); return C.Cartesian3.fromRadians(c.longitude, c.latitude, 0); });
+const seq = (hue, v, vmax, alpha) => C.Color.fromHsl(hue, 0.9, 0.86 - 0.5 * Math.min(1, Math.max(0, v / (vmax || 1))), alpha);
+const HOT = { hot99: ["#b2182b", "hot spot 99 %"], hot95: ["#ef6548", "hot spot 95 %"], hot90: ["#fdb863", "hot spot 90 %"] };
+const METRICS = { los_all: "loss of separation, all", los_enroute: "loss of separation, en-route",
+  los_terminal: "loss of separation, terminal", traffic_s: "traffic (flight-seconds)", delay_idw_s: "ground delay (s, IDW)",
+  hot: "hot spots (Gi*, all LoS)" };
+const TERM = "#ffb000", ENR = "#ff2d95", CORR = "#19c3d6";
+function clearGis() {
+  for (const k of Object.keys(gisEnts)) { gisEnts[k].forEach((e) => viewer.entities.remove(e)); gisEnts[k] = []; }
+  if (losPoints) { scene.primitives.remove(losPoints); losPoints = null; losPrims = []; }
+}
+function populateGis() {
+  if (!gisSets.size) return;
+  $("gisbox").style.display = "";
+  const sel = $("gisset"); sel.innerHTML = "";
+  for (const n of gisSets.keys()) { const o = document.createElement("option"); o.value = n; o.textContent = n; sel.appendChild(o); }
+  if (!$("g_metric").options.length) for (const [k, v] of Object.entries(METRICS)) { const o = document.createElement("option"); o.value = k; o.textContent = v; $("g_metric").appendChild(o); }
+  rebuildGis();
+}
+function rebuildGis() {
+  clearGis();
+  const L = gisSets.get($("gisset").value);
+  if (!L || !enu0) return;
+  const lines = [`<b>${L.name}</b>`];
+  const sw = (c) => `<span style="display:inline-block;width:10px;height:10px;background:${c};margin-right:5px;border:1px solid #fff4"></span>`;
+  if ($("g_cells").checked) {
+    const m = $("g_metric").value;
+    if (m === "hot") {
+      const counts = {};
+      for (const c of L.cells) { const k = c.los_all_class; if (!HOT[k]) continue; counts[k] = (counts[k] || 0) + 1;
+        gisEnts.cells.push(viewer.entities.add({ polygon: { hierarchy: new C.PolygonHierarchy(ringPos(c.ring)),
+          material: C.Color.fromCssColorString(HOT[k][0]).withAlpha(0.6), classificationType: C.ClassificationType.BOTH } })); }
+      lines.push("50 m cells, Gi* hot spots (5 % false-discovery control): " + (Object.entries(counts).map(([k, n]) => `${sw(HOT[k][0])}${HOT[k][1]}: ${n}`).join(" ") || "none"));
+    } else {
+      const vmax = Math.max(...L.cells.map((c) => c[m] || 0));
+      for (const c of L.cells) { const v = c[m] || 0; if (v <= 0) continue;
+        gisEnts.cells.push(viewer.entities.add({ polygon: { hierarchy: new C.PolygonHierarchy(ringPos(c.ring)),
+          material: seq(0.74, v, vmax, 0.6), classificationType: C.ClassificationType.BOTH } })); }
+      lines.push(`50 m cells, ${METRICS[m]}: ${sw(seq(0.74, 0, 1, 1).toCssColorString())}0 ... ${sw(seq(0.74, 1, 1, 1).toCssColorString())}${vmax.toFixed(0)}`);
+    }
+  }
+  if ($("g_bld").checked) {
+    const nmax = Math.max(...L.buildings.map((b) => b.n));
+    for (const b of L.buildings) {
+      const g = groundAt(...b.ring[0]);
+      gisEnts.bld.push(viewer.entities.add({ polygon: { hierarchy: new C.PolygonHierarchy(ringPos(b.ring)), height: g,
+        extrudedHeight: g + b.h, material: seq(0.07, b.n, nmax, 0.62) } }));
+    }
+    lines.push(`building exposure, flights within 50 m: ${sw(seq(0.07, 0, 1, 1).toCssColorString())}1 ... ${sw(seq(0.07, 1, 1, 1).toCssColorString())}${nmax} (${L.buildings.length} buildings; heights are the sim's)`);
+  }
+  if ($("g_corr").checked) {
+    for (const p of L.corridor) {
+      gisEnts.corr.push(viewer.entities.add({ polygon: { hierarchy: new C.PolygonHierarchy(ringPos(p.ring), p.holes.map((h) => new C.PolygonHierarchy(ringPos(h)))),
+        material: C.Color.fromCssColorString(CORR).withAlpha(0.22), classificationType: C.ClassificationType.BOTH } }));
+    }
+    lines.push(`${sw(CORR)}flown-corridor footprint (20 m)`);
+  }
+  if ($("g_rings").checked) {
+    for (const r of L.rings) {
+      gisEnts.rings.push(viewer.entities.add({ polyline: { positions: ringPos(r.ring.concat([r.ring[0]])), width: 2, clampToGround: true,
+        classificationType: C.ClassificationType.BOTH, material: C.Color.WHITE.withAlpha(0.9) } }));
+    }
+    lines.push("white rings: hub buffers 40 / 100 / 250 m");
+  }
+  if ($("g_los").checked) {
+    losPoints = scene.primitives.add(new C.PointPrimitiveCollection());
+    losPrims = L.los.map((e) => ({ e, pt: losPoints.add({ position: toWorld(e.p), pixelSize: 6 + 8 * Math.max(0, 30 - e.d) / 30,
+      color: C.Color.fromCssColorString(e.terminal ? TERM : ENR), outlineColor: C.Color.WHITE, outlineWidth: 1,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY }) }));
+    const nt = L.los.filter((e) => e.terminal).length;
+    lines.push(`loss-of-separation events (bigger = closer): ${sw(TERM)}terminal ${nt}  ${sw(ENR)}en-route ${L.los.length - nt}`);
+    updateLos();
+  }
+  $("legend").innerHTML = lines.length > 1 ? lines.join("<br>") : "";
+  $("legend").style.display = lines.length > 1 ? "" : "none";
+}
+function updateLos() {
+  const byTime = $("g_lostime").checked;
+  for (const { e, pt } of losPrims) pt.show = !byTime || e.t0 <= lastT;
+}
+["gisset", "g_cells", "g_metric", "g_bld", "g_los", "g_corr", "g_rings"].forEach((id) => { $(id).onchange = rebuildGis; });
+$("g_lostime").onchange = updateLos;
+
+// ------------------------------------------------------------------ recording (frame by frame on the replay clock)
+function applySize(sz) {
+  const el = $("cesiumContainer");
+  if (sz === "window") { el.style.width = "100%"; el.style.height = "100%"; }
+  else { const [w, h] = sz.split("x"); el.style.width = `${w}px`; el.style.height = `${h}px`; }
+  viewer.resize();
+}
+function waitFrame(t, ms = 10000) {
+  return new Promise((res, rej) => {
+    const w = { t, res };
+    frameWaiters.push(w);
+    setTimeout(() => { const i = frameWaiters.indexOf(w); if (i >= 0) { frameWaiters.splice(i, 1); rej(new Error(`no frame at t=${t}`)); } }, ms);
+  });
+}
+async function settle(maxMs = 20000) {
+  const t0 = performance.now(); await sleep(150);
+  while (performance.now() - t0 < maxMs) {
+    const ok = (!google || !google.show || google.tilesLoaded) && (!osm || !osm.show || osm.tilesLoaded) && (!scene.globe.show || scene.globe.tilesLoaded);
+    if (ok) break;
+    await sleep(100);
+  }
+  await sleep(100);
+}
+function creditsLine() {
+  const txt = (viewer.cesiumWidget.creditContainer.innerText || "").replace(/\s+/g, " ").trim();
+  return `${google && google.show ? "Google | " : ""}${txt} | Cesium | Map data (c) OpenStreetMap contributors`;
+}
+function grab(burn, t) {
+  viewer.render();
+  const cv = scene.canvas, out = document.createElement("canvas");
+  out.width = cv.width; out.height = cv.height;
+  const ctx = out.getContext("2d"); ctx.drawImage(cv, 0, 0);
+  if (burn) {
+    const fs = Math.max(11, Math.round(out.height / 60));
+    ctx.font = `${fs}px sans-serif`;
+    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(0, out.height - fs * 1.7, out.width, fs * 1.7);
+    ctx.fillStyle = "#fff"; ctx.textBaseline = "middle";
+    ctx.fillText(creditsLine().slice(0, 400), fs * 0.6, out.height - fs * 0.85);
+    ctx.fillStyle = "rgba(0,0,0,.55)"; ctx.fillRect(0, 0, fs * 9, fs * 1.8);
+    ctx.fillStyle = "#fff"; ctx.fillText(`t = ${t.toFixed(1)} s`, fs * 0.6, fs * 0.9);
+  }
+  return new Promise((r) => out.toBlob(r, "image/png"));
+}
+const post = (path, body) => fetch(path, { method: "POST", headers: { "X-Rec-Key": cfg.recKey, "Content-Type": body ? "image/png" : "application/json" }, body: body || "{}" }).then((r) => r.json());
+async function record() {
+  if (recording) return;
+  const fps = Number($("rfps").value) || 15, rate = Number($("rrate").value) || 1, burn = $("rburn").checked;
+  const [a, b] = hello.span, t0 = Math.max(a, Number($("rt0").value)), t1 = Math.min(b, Number($("rt1").value));
+  if (!(t1 > t0)) { say("Record: the end time must be after the start time."); return; }
+  const n = Math.floor((t1 - t0) * fps / rate) + 1;
+  recording = true; stopRec = false; $("rec").textContent = "Stop";
+  const saved = [viewer.useBrowserRecommendedResolution, viewer.resolutionScale];
+  viewer.useBrowserRecommendedResolution = false; viewer.resolutionScale = 1;
+  applySize($("rsize").value);
+  send({ cmd: "pause" });
+  try {
+    const s = await post("/rec/start");
+    if (s.error) throw new Error(s.error);
+    let k = 0;
+    for (; k < n && !stopRec; k++) {
+      const t = t0 + k * rate / fps;
+      const w = waitFrame(t); send({ cmd: "seek", t }); await w;
+      await settle();
+      const blob = await grab(burn, t);
+      const r = await post(`/rec/frame?s=${s.session}&n=${k + 1}`, blob);
+      if (r.error) throw new Error(r.error);
+      say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s)`);
+    }
+    const f = await post(`/rec/finish?s=${s.session}&fps=${fps}`);
+    say(`Saved ${f.frames} frames to ${f.dir}\n${f.mp4 ? "Video: " + f.mp4 : f.note}`);
+  } catch (e) {
+    say(`Recording stopped: ${e.message || e}`);
+  } finally {
+    recording = false; $("rec").textContent = "Record";
+    viewer.useBrowserRecommendedResolution = saved[0]; viewer.resolutionScale = saved[1]; applySize("window");
+  }
+}
+$("rec").onclick = () => { if (recording) stopRec = true; else record(); };
+
 connect();

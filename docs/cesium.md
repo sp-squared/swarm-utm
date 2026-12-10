@@ -37,6 +37,43 @@ docker compose -f docker/compose.yaml run --rm -p 8080:8080 -p 8765:8765 -e CESI
   bash -c "pip install -q websockets && python3 scripts/run_twin.py --world data/worlds/redlands_downtown --plant px4gz --missions 3 --verified --cesium --cesium-host 0.0.0.0 --tag live"
 ```
 
+## Record video (page, "Record")
+
+Frame by frame on the replay clock, so the result does not depend on how fast your GPU renders: for each frame the
+page pauses the clock, seeks to the time, waits for the tiles to finish loading, grabs the canvas and uploads the
+PNG to the local server. At the end the server makes an MP4 with `ffmpeg` if it is on your PATH; otherwise the PNG
+frames are kept (encode them yourself: `ffmpeg -framerate 15 -i frame_%05d.png -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -pix_fmt yuv420p out.mp4`).
+
+* Files go to `<run>/cesium_rec/rec_<date>_<time>/` (`--rec-dir` to change it, `--rec-dir off` to disable). Uploads
+  need a per-run key that only your own page can read, and the server accepts only PNGs into that folder.
+* Choose from / to (sim seconds), fps, the sim speed per video second, and a size (1280x720 and 1920x1080 are set by
+  resizing the 3D view while recording; the "window" option uses your window). Frames are exactly one tile-load
+  apart, so a 60 s flight at 15 fps takes minutes, mostly waiting for tiles. Use the chase, drone or overview camera
+  before you start; the camera follows the drone exactly (no smoothing) during a recording.
+* "Burn in credits and time" draws the credit line (Google, Cesium, OpenStreetMap contributors) and `t = ... s` onto
+  each frame. The page's own credit overlay is not part of the canvas, so without this the video would carry no credit.
+  Keep it on for anything you share, and read the terms noted below.
+
+## GIS results on the city (`--gis`)
+
+```powershell
+python scripts/cesium_view.py runs_twin/<run> --gis gis/<tier-a run A>/<A>.gpkg gis/<tier-a run B>/<B>.gpkg
+```
+
+Reads the GeoPackages from `scripts/gis_workflow.py`, converts them to the sim's local frame and sends them once. In
+the page's GIS panel pick a run (the unmanaged and managed runs, say) and switch on any of:
+
+* **50 m cells**, by loss of separation (all / en-route / terminal), traffic, ground delay or the Gi* hot spots,
+  draped over the buildings and ground; one-hue ramp, with the range in the legend.
+* **Building exposure**: footprints extruded to the sim's height, shaded by the number of flights within 50 m.
+* **LoS events**: points (amber terminal, magenta en-route; bigger = closer), optionally only those up to the current time.
+* The 20 m **corridor footprint** and the 40 / 100 / 250 m **hub buffers**.
+
+The GIS runs and the replayed twin run are different runs (Tier A with 172 requests, against a few PX4 flights), so
+the layers show the study's results, not the events of the flights you are watching. Use "up to now" only when the
+GIS run is the run being replayed. The layers use the sim's OSM geometry and heights, so a footprint that does not
+match Google's mesh is a difference between OSM and the photographed city, not a bug.
+
 ## What you see, and what it is not
 
 * Drones are boxes (size set on the page) with a trail, a label and a colour for conformance. Optional: the intent

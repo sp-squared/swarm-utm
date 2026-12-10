@@ -9,9 +9,14 @@ from `/config.json` to the local browser only. The server binds to 127.0.0.1 unl
 from __future__ import annotations
 
 import asyncio
+import datetime as dt
 import json
 import os
 import queue
+import re
+import secrets
+import shutil
+import subprocess
 import threading
 import time
 from functools import partial
@@ -26,32 +31,88 @@ LIVE_TOPICS = ("/twin/state", "/plant/truth", "/twin/prediction", *EVENT_TOPICS)
 
 
 # ------------------------------------------------------------------ static page
-def page_config(ws_port: int) -> dict:
+MAX_FRAME_BYTES = 40_000_000
+_SESSION = re.compile(r"^rec_\d{8}_\d{6}$")
+
+
+def page_config(ws_port: int, rec_key: str = "") -> dict:
     return {"ionToken": os.environ.get("CESIUM_ION_TOKEN", ""), "googleMapsApiKey": os.environ.get("GOOGLE_MAPS_API_KEY", ""),
-            "wsPort": ws_port, "cesiumVersion": os.environ.get("CESIUM_VERSION", "1")}
+            "wsPort": ws_port, "cesiumVersion": os.environ.get("CESIUM_VERSION", "1"),
+            "recording": bool(rec_key), "recKey": rec_key}
+
+
+def encode_video(frames_dir: Path, fps: float, out: Path) -> str | None:
+    """MP4 from frame_00001.png ... with ffmpeg; None (frames are kept) if ffmpeg is missing or fails."""
+    ff = shutil.which("ffmpeg")
+    if ff is None:
+        return None
+    cmd = [ff, "-y", "-loglevel", "error", "-framerate", f"{fps:g}", "-i", str(frames_dir / "frame_%05d.png"),
+           "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", str(out)]
+    return str(out) if subprocess.run(cmd, check=False).returncode == 0 else None
 
 
 class _PageHandler(SimpleHTTPRequestHandler):
     ws_port = 8765
+    rec_dir: Path | None = None
+    rec_key = ""
+
+    def _json(self, obj, code=200):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
         if self.path.split("?")[0] == "/config.json":
-            body = json.dumps(page_config(self.ws_port)).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._json(page_config(self.ws_port, self.rec_key if self.rec_dir else ""))
         else:
             super().do_GET()
+
+    def do_POST(self):  # noqa: N802
+        """Recording: /rec/start, /rec/frame?s=<session>&n=<number> (PNG body), /rec/finish?s=<session>&fps=<fps>.
+        Needs the per-run key from /config.json, which other websites cannot read."""
+        path, _, query = self.path.partition("?")
+        q = dict(kv.split("=", 1) for kv in query.split("&") if "=" in kv)
+        if self.rec_dir is None or not secrets.compare_digest(self.headers.get("X-Rec-Key", ""), self.rec_key):
+            return self._json({"error": "recording is off or the key is wrong"}, 403)
+        n = int(self.headers.get("Content-Length") or 0)
+        if n > MAX_FRAME_BYTES:
+            return self._json({"error": "frame too large"}, 413)
+        body = self.rfile.read(n) if n else b""
+        if path == "/rec/start":
+            name = "rec_" + dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+            (self.rec_dir / name).mkdir(parents=True, exist_ok=True)
+            return self._json({"session": name, "dir": str((self.rec_dir / name).resolve())})
+        sess = q.get("s", "")
+        if not _SESSION.match(sess) or not (self.rec_dir / sess).is_dir():
+            return self._json({"error": "unknown session"}, 400)
+        if path == "/rec/frame":
+            if not re.fullmatch(r"\d{1,6}", q.get("n", "")) or not body.startswith(b"\x89PNG"):
+                return self._json({"error": "bad frame"}, 400)
+            (self.rec_dir / sess / f"frame_{int(q['n']):05d}.png").write_bytes(body)
+            return self._json({"ok": True})
+        if path == "/rec/finish":
+            try:
+                fps = min(max(float(q.get("fps", "15")), 1.0), 120.0)
+            except ValueError:
+                return self._json({"error": "bad fps"}, 400)
+            d = self.rec_dir / sess
+            mp4 = encode_video(d, fps, d / "cesium.mp4")
+            return self._json({"ok": True, "dir": str(d.resolve()), "frames": len(list(d.glob("frame_*.png"))),
+                               "mp4": mp4, "note": None if mp4 else "no ffmpeg (or it failed): the PNG frames are kept"})
+        return self._json({"error": "not found"}, 404)
 
     def log_message(self, *a):  # quiet
         pass
 
 
-def start_page_server(host: str, port: int, ws_port: int) -> ThreadingHTTPServer:
-    handler = type("PageHandler", (_PageHandler,), {"ws_port": ws_port})
+def start_page_server(host: str, port: int, ws_port: int, rec_dir: Path | str | None = None) -> ThreadingHTTPServer:
+    """The page, /config.json and (with `rec_dir`) the frame-recording endpoints."""
+    handler = type("PageHandler", (_PageHandler,), {
+        "ws_port": ws_port, "rec_dir": Path(rec_dir) if rec_dir else None, "rec_key": secrets.token_urlsafe(16)})
     srv = ThreadingHTTPServer((host, port), partial(handler, directory=str(WEB_DIR)))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     return srv
@@ -94,20 +155,23 @@ class Playback:
         self.t0, self.t1 = scene.span()
         self.t = self.t0
         self.last_t = self.t0 - 1e-6
+        self.dirty = False                      # the clock jumped: boxes are due again
 
     def command(self, c: dict):
         k = c["cmd"]
         if k == "play":
             self.playing = True
             if self.t >= self.t1:
-                self.t = self.t0
+                self.t, self.dirty = self.t0, True
+                self.last_t = self.t0 - 1e-6
         elif k == "pause":
             self.playing = False
         elif k == "restart":
-            self.t, self.playing = self.t0, True
+            self.t, self.playing, self.dirty = self.t0, True, True
+            self.last_t = self.t0 - 1e-6
         elif k == "seek" and "t" in c:
             self.t = min(max(c["t"], self.t0), self.t1)
-            self.last_t = self.t
+            self.last_t, self.dirty = self.t, True
         elif k == "speed" and "speed" in c:
             self.speed = protocol.clamp_speed(c["speed"])
 
@@ -123,18 +187,22 @@ class Playback:
         return f
 
 
-async def _serve_replay(ws, scene: Scene, fps: float, speed: float, air_hello: dict):
+async def _serve_replay(ws, scene: Scene, fps: float, speed: float, air_hello: dict, layers: list | None = None):
     pb = Playback(scene, speed)
     await ws.send(protocol.dumps(air_hello))
+    for ls in layers or []:
+        await ws.send(protocol.dumps(protocol.layers_msg(ls)))
     sender = asyncio.ensure_future(_recv_commands(ws, pb))
     dt, next_box, tick = 1.0 / fps, -1.0, time.monotonic()
     try:
         while True:
             f = pb.frame()
-            await ws.send(protocol.dumps(protocol.frame_msg(f)))
-            if f.t >= next_box:
+            if pb.dirty:
+                next_box, pb.dirty = -1.0, False
+            if f.t >= next_box:                      # boxes first: a frame then arrives with its boxes in place
                 await ws.send(protocol.dumps(protocol.boxes_msg(f.t, f.intents)))
                 next_box = f.t + 1.0
+            await ws.send(protocol.dumps(protocol.frame_msg(f)))
             await ws.send(protocol.dumps({"type": "clock", "t": round(pb.t, 3), "playing": pb.playing,
                                           "speed": pb.speed}))
             pb.step(dt)
@@ -227,9 +295,10 @@ def _serve_fn():
     return serve
 
 
-async def serve_replay(scene: Scene, host: str, port: int, fps: float = 20.0, speed: float = 1.0, ready=None):
+async def serve_replay(scene: Scene, host: str, port: int, fps: float = 20.0, speed: float = 1.0, ready=None,
+                       layers: list | None = None):
     air_hello = protocol.hello(scene.air, scene.span(), "replay", fps)    # type: ignore[arg-type]
-    async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello), host, port):
+    async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello, layers), host, port):
         if ready:
             ready.set()
         await asyncio.Future()
