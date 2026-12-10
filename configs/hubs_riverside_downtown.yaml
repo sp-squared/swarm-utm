@@ -1,0 +1,5 @@
+# Landing hubs for riverside_downtown, local metres about the extract centre (33.9806, -117.3741).
+# Suggested by scripts/suggest_hubs.py from building and no-fly clearance only: check each spot on the map.
+hubs:
+  - {name: west_hub, x: -260, y: 126, pads: 6}   # 54 m from the nearest building
+  - {name: east_hub, x: 480, y: 56, pads: 4}   # 67 m from the nearest building
