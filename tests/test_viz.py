@@ -348,8 +348,9 @@ def test_pad_free():
 def test_instance_env_and_px4_paths(tmp_path):
     from swarm_sim.gz.launch import px4_gz_env, server_cmd
     env = px4_gz_env(tmp_path)
-    assert env["PX4_GZ_MODELS"].endswith("Tools/simulation/gz/models")
-    assert env["GZ_SIM_SYSTEM_PLUGIN_PATH"].endswith("build/px4_sitl_default/src/modules/simulation/gz_plugins")
+    assert Path(env["PX4_GZ_MODELS"]).parts[-4:] == ("Tools", "simulation", "gz", "models")
+    assert Path(env["GZ_SIM_SYSTEM_PLUGIN_PATH"]).parts[-6:] == (
+        "build", "px4_sitl_default", "src", "modules", "simulation", "gz_plugins")
     assert "GZ_SIM_SERVER_CONFIG_PATH" not in env
     e = instance_env(2, (10.0, -4.5, 0.2), "gz_x500", 1.5, env)
     assert e["PX4_GZ_MODEL_POSE"] == "10.000,-4.500,0.200" and e["PX4_GZ_STANDALONE"] == "1"
@@ -589,7 +590,12 @@ def test_paced_plant_holds_sim_to_pace():
 
 
 def test_live_demo_script_parses():
-    r = subprocess.run(["bash", "-n", str(ROOT / "scripts/live_demo.sh")], capture_output=True, text=True)
+    if shutil.which("bash") is None:
+        pytest.skip("bash not available")
+    # POSIX-style path: WSL bash cannot open a native Windows path with backslashes
+    r = subprocess.run(["bash", "-n", (ROOT / "scripts/live_demo.sh").as_posix()], capture_output=True, text=True)
+    if r.returncode == 127 and os.name == "nt":
+        pytest.skip("bash on Windows cannot open this path (use WSL or Docker)")
     assert r.returncode == 0, r.stderr
 
 
