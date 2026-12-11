@@ -588,7 +588,7 @@ function creditsLine() {
   const txt = (viewer.cesiumWidget.creditContainer.innerText || "").replace(/\s+/g, " ").trim();
   return `${google && google.show ? "Google | " : ""}${txt} | Cesium | Map data (c) OpenStreetMap contributors`;
 }
-const gt = { render: 0, copy: 0, burn: 0, enc: 0, bytes: 0 };
+const gt = { render: 0, copy: 0, burn: 0, enc: 0, bytes: 0, blankRetries: 0, blankGaveUp: 0 };
 function gpuName() {
   try {
     const gl = scene.context._gl, ext = gl.getExtension("WEBGL_debug_renderer_info");
@@ -602,14 +602,31 @@ function gpuProblem() {
   const name = gpuName();
   return SOFTWARE_GPU.test(name) ? `the browser is drawing on the CPU (${name}), not the NVIDIA GPU` : "";
 }
+// true when the canvas copy is (nearly) all black: a frame the browser did not draw
+function isBlank(img) {
+  const probe = document.createElement("canvas"); probe.width = 32; probe.height = 18;
+  const c = probe.getContext("2d", { willReadFrequently: true }); c.drawImage(img, 0, 0, 32, 18);
+  const d = c.getImageData(0, 0, 32, 18).data; let mx = 0;
+  for (let i = 0; i < d.length; i += 4) mx = Math.max(mx, d[i], d[i + 1], d[i + 2]);
+  return mx < 6;
+}
 async function grab(burn, t, jpg) {
   let a = performance.now();
-  viewer.render();
-  scene.context._gl.finish();                        // wait for the GPU so the render time is real
-  gt.render += performance.now() - a; a = performance.now();
   const cv = scene.canvas, out = document.createElement("canvas");
   out.width = cv.width; out.height = cv.height;
-  const ctx = out.getContext("2d"); ctx.drawImage(cv, 0, 0);
+  const ctx = out.getContext("2d");
+  for (let tries = 0; ; tries++) {
+    // In request-render mode viewer.render() draws nothing unless a render was requested since the last one, and the browser
+    // clears an undrawn WebGL canvas: that gave an all-black frame whenever the page's own loop had just used up the request.
+    scene.requestRender();
+    viewer.render();
+    scene.context._gl.finish();                      // wait for the GPU so the render time is real
+    ctx.clearRect(0, 0, out.width, out.height); ctx.drawImage(cv, 0, 0);
+    if (!isBlank(out) || tries >= 4) { if (tries >= 4) gt.blankGaveUp++; break; }
+    gt.blankRetries++;
+    await sleep(120);
+  }
+  gt.render += performance.now() - a; a = performance.now();
   gt.copy += performance.now() - a; a = performance.now();
   if (burn) {
     const fs = Math.max(11, Math.round(out.height / 60));
@@ -682,6 +699,7 @@ async function record() {
       say(`Recording ${k + 1}/${n} (t = ${t.toFixed(1)} s): ${per.toFixed(1)} s per frame `
         + `(seek ${m(acc.seek)}, tiles ${m(acc.tiles)}, render+encode ${m(acc.grab)}, upload ${m(acc.up)}); about ${Math.ceil(per * (n - k - 1) / 60)} min to go\n`
         + `Render ${m(gt.render)}, copy ${m(gt.copy)}, burn-in ${m(gt.burn)}, encode ${m(gt.enc)} s; frame ${(gt.bytes / (k + 1) / 1024).toFixed(0)} KB\n${info}\n`
+        + `Blank frames re-rendered: ${gt.blankRetries}${gt.blankGaveUp ? `, still blank after 4 tries: ${gt.blankGaveUp}` : ""}\n`
         + `Tile wait ran out on ${capped} of ${k + 1} frames (last: ${lastSettle.pend} requests pending, ${lastSettle.proc} tiles processing)`);
     }
     const f = await post(`/rec/finish?s=${s.session}&fps=${fps}`);
