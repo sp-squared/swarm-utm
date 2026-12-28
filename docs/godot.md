@@ -11,11 +11,12 @@ live twin (run_twin.py --cesium) ------------------------^              terrain:
 ```
 
 Unlike the CesiumJS page it needs no Cesium ion account or token: elevation comes from the public AWS Terrain Tiles
-(USGS 3DEP over the US) and optional imagery from the USGS National Map. In exchange there are no photorealistic tiles
-and no buildings yet (see Limits). It is the starting point for a game-engine twin: Godot gives physics, cameras,
+(USGS 3DEP over the US) and optional imagery from the USGS National Map. Buildings are the sim's own OSM footprints and
+heights (the ones its clearance checks use), sent by the server after `hello`. In exchange there are no photorealistic
+tiles. It is the starting point for a game-engine twin: Godot gives physics, cameras,
 input and desktop builds that a browser page does not.
 
-![mini_town replay in Godot](figures/godot_mini_town.png)
+![mini_town replay in Godot: buildings, intent boxes and the twin's predictions](figures/godot_buildings_predictions.png)
 
 ## Run it
 
@@ -25,6 +26,7 @@ input and desktop builds that a browser page does not.
    ```powershell
    pip install -r requirements-cesium.txt
    python scripts/cesium_view.py runs_twin/<run>
+   python scripts/cesium_view.py runs_twin/<run> --gis gis/<A>/<A>.gpkg gis/<B>/<B>.gpkg   # with GIS layers
    ```
 
    Live: `run_twin.py ... --cesium` as in `docs/cesium.md` (with Docker, publish port 8765 and use
@@ -32,7 +34,8 @@ input and desktop builds that a browser page does not.
 3. Press Play (F5) in Godot. It connects to `ws://127.0.0.1:8765` (`godot/terrain_config.cfg`, `[swarm]`), moves the
    terrain to the world's origin from the server's `hello`, and frames the world from the south.
 
-Or from a terminal: `godot --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-seek=900 --swarm-follow=3`.
+Or from a terminal: `godot --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-seek=900 --swarm-follow=3`
+(`--swarm-gis=hot,exposure,los,corridor,rings` switches GIS layers on at start).
 
 Each Godot window, like each browser tab, has its own replay clock on the server.
 
@@ -47,6 +50,12 @@ Each Godot window, like each browser tab, has its own replay clock on the server
 | [ and ] | Half / double speed (replay) |
 | F | Chase the next drone; Esc stops |
 | B, T, L | Intent boxes, trails, labels on / off |
+| N | The twin's predictions on / off |
+| O | Buildings on / off |
+| G | GIS cells: off, LoS all / en-route / terminal, traffic, ground delay, Gi* hot spots |
+| E, V, C, H | GIS building exposure, LoS events, flown corridor, hub buffers on / off |
+| J | LoS events up to the replay time only |
+| Y | Next GIS set (with several `--gis` files) |
 
 ## What it draws
 
@@ -59,9 +68,20 @@ Each Godot window, like each browser tab, has its own replay clock on the server
 
   ![Chase camera on drone 13 inside its intent boxes](figures/godot_chase.png)
 
-* **HUD**: connection, sim time, play state and speed, drone count, non-conforming count, the server's events.
+* **Buildings**: the sim's OSM footprints extruded from base to top, standing on the terrain at their centre. Darker grey
+  where the height comes from an OSM tag or levels, lighter where it is the per-type default (most of the Redlands
+  extract), so you can see which heights are guesses.
+* **Predictions**: a cyan line from each drone through the twin's +10 / 30 / 60 s positions, with a cross at each,
+  fading with time ahead. They come every 10 s of sim time, and the last ones stay until the next.
+* **GIS layers** (`--gis`, as in the page): 50 m cells on the ground by a metric (one-hue ramp) or the Gi* hot spots
+  (99 / 95 / 90 %), building exposure (footprints at the sim's height shaded by flights within 50 m), LoS events (amber
+  terminal, magenta en-route, bigger = closer; optionally only up to the replay time), the 20 m flown-corridor
+  footprint (outline, filled where it has no holes) and the hub buffers. The legend is in the HUD. The same caution as
+  the page: the GIS runs are Tier A studies, not the flights you are replaying, unless you made them from that run.
+* **HUD**: connection, sim time, play state and speed, drone count, non-conforming count, predictions, buildings, the
+  GIS legend, the server's events.
 
-Not drawn yet: the twin's predictions (`pred` in the frame message) and the GIS layers (`layers`).
+![GIS layers: Gi* hot spots, building exposure, LoS events and hub buffers](figures/godot_gis.png)
 
 ## Frames and heights
 
@@ -77,7 +97,7 @@ is for display.
 
 ```bash
 godot --headless --path godot --import
-godot --headless --path godot -s res://tests/run_tests.gd               # 66 offline tests, incl. the frame mapping
+godot --headless --path godot -s res://tests/run_tests.gd               # 72 offline tests, incl. the frame mapping
 godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --no-imagery
 ```
 
@@ -87,11 +107,12 @@ godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --n
 
 ## Limits
 
-* No buildings: the `hello` message carries hubs and no-fly volumes, not OSM footprints. Adding the footprints and
-  heights to `hello` (opt-in, the page would ignore them) would let Godot extrude them.
+* Buildings are flat-roofed prisms from OSM, at the sim's heights; most OSM buildings have no height tag, so their
+  heights are defaults (the lighter grey ones).
 * Elevation to z15 (about 16 m between vertices). For finer ground, serve your own Terrarium tiles from 3DEP 1 m DEMs
   and set `elevation_url`.
 * Imagery uses the USGS service; keep the credit line (`godot/ATTRIBUTION.md`).
-* Predictions, GIS layers and video recording are only in the CesiumJS page so far.
+* Video recording is only in the CesiumJS page so far. The corridor fill is skipped for polygons with holes
+  (their outline is drawn).
 * Swapping the open terrain for Cesium 3D Tiles (Battle Road's "3D Tiles for Godot" plugin) is described in
   `godot/README.md`; it needs a Cesium ion account, like the page.

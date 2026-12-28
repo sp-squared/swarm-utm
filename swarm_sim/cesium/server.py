@@ -200,9 +200,11 @@ class Playback:
 
 
 async def _serve_replay(ws, scene: Scene, fps: float, speed: float, air_hello: dict, layers: list | None = None,
-                        t_start: float | None = None):
+                        t_start: float | None = None, after_hello: tuple[str, ...] = ()):
     pb = Playback(scene, speed, t_start)
     await ws.send(protocol.dumps(air_hello))
+    for text in after_hello:
+        await ws.send(text)
     for ls in layers or []:
         await ws.send(protocol.dumps(protocol.layers_msg(ls)))
     sender = asyncio.ensure_future(_recv_commands(ws, pb))
@@ -234,8 +236,10 @@ async def _recv_commands(ws, pb: Playback):
             pb.command(c)
 
 
-async def _serve_live(ws, hub: "LiveHub", air_hello: dict):
+async def _serve_live(ws, hub: "LiveHub", air_hello: dict, after_hello: tuple[str, ...] = ()):
     await ws.send(protocol.dumps(air_hello))
+    for text in after_hello:
+        await ws.send(text)
     hub.clients.add(ws)
     try:
         await ws.wait_closed()
@@ -308,11 +312,17 @@ def _serve_fn():
     return serve
 
 
+def _after_hello(scene: Scene) -> tuple[str, ...]:
+    """Messages sent once after hello: the buildings (encoded once, shared by every client)."""
+    return () if scene.air is None else (protocol.dumps(protocol.buildings_msg(scene.air)),)
+
+
 async def serve_replay(scene: Scene, host: str, port: int, fps: float = 20.0, speed: float = 1.0, ready=None,
                        layers: list | None = None, t_start: float | None = None):
     span = Playback(scene, speed, t_start)
     air_hello = protocol.hello(scene.air, (span.t0, span.t1), "replay", fps)    # type: ignore[arg-type]
-    async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello, layers, t_start), host, port):
+    extra = _after_hello(scene)
+    async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello, layers, t_start, extra), host, port):
         if ready:
             ready.set()
         await asyncio.Future()
@@ -321,7 +331,8 @@ async def serve_replay(scene: Scene, host: str, port: int, fps: float = 20.0, sp
 async def serve_live(scene: Scene, tap: CesiumTap, host: str, port: int, fps: float = 20.0, ready=None):
     hub = LiveHub(scene, tap, fps)
     air_hello = protocol.hello(scene.air, (0.0, 0.0), "live", fps)         # type: ignore[arg-type]
-    async with _serve_fn()(lambda ws: _serve_live(ws, hub, air_hello), host, port):
+    extra = _after_hello(scene)
+    async with _serve_fn()(lambda ws: _serve_live(ws, hub, air_hello, extra), host, port):
         if ready:
             ready.set()
         await hub.run()
