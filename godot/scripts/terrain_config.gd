@@ -58,6 +58,10 @@ var collision_radius_m := 600.0
 ## Physics layer bits of the terrain bodies.
 var collision_layer := 1
 
+## Gaussian splats placed on the terrain (GeoSplat specs: path, lat, lon,
+## height_m, heading_deg, scale, up, anchor). See docs/godot.md.
+var splats: Array = []
+
 ## Only use tiles already in the disk cache (no network).
 var offline := false
 
@@ -76,6 +80,7 @@ const _FIELDS := {
 	"detail": ["detail_url:url", "detail_min_zoom:min_zoom", "detail_max_zoom:max_zoom",
 		"detail_mesh_max_zoom:mesh_max_zoom", "detail_bounds:bounds"],
 	"collision": ["collision_enabled:enabled", "collision_radius_m:radius_m", "collision_layer:layer"],
+	"splats": ["splats:items"],
 	"cache": ["cache_enabled:enabled", "cache_dir:dir"],
 	"network": ["https_proxy", "use_env_proxy"],
 	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m"],
@@ -105,6 +110,7 @@ static func load_from(path: String) -> TerrainConfig:
 ## Overrides from user arguments, for example: --lat=34.05 --lon=-117.18 --max-zoom=14 --offline --no-imagery
 ## --imagery-url=... --elevation-url=... --cache-dir=... --lod-factor=... --debug-lod
 ## --swarm[=ws://host:port] --drone-span=6 --no-detail --detail-url=... --no-collision
+## --splat=path@lat,lon[,height_m] (repeatable) --no-splats
 func apply_cmdline(args: PackedStringArray) -> void:
 	for arg in args:
 		if arg == "--no-detail":
@@ -114,6 +120,14 @@ func apply_cmdline(args: PackedStringArray) -> void:
 			detail_bounds = ""
 		elif arg == "--no-collision":
 			collision_enabled = false
+		elif arg == "--no-splats":
+			splats = []
+		elif arg.begins_with("--splat="):
+			var spec := GeoSplat.parse_arg(arg.trim_prefix("--splat="))
+			if spec.is_empty():
+				push_warning("TerrainConfig: --splat=path@lat,lon[,height_m], got %s" % arg)
+			else:
+				splats.append(spec)
 		elif arg == "--offline":
 			offline = true
 		elif arg == "--no-imagery":
@@ -153,6 +167,13 @@ func _set_typed(prop: String, value: Variant) -> void:
 			set(prop, float(value))
 		TYPE_BOOL:
 			set(prop, bool(value))
+		TYPE_ARRAY:
+			if value is Array:
+				var items: Array = []
+				for item: Variant in value:
+					if item is Dictionary and (item as Dictionary).has("path"):
+						items.append(item)
+				set(prop, items)
 		_:
 			set(prop, str(value))
 

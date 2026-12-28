@@ -4,6 +4,13 @@ This project downloads public map data at runtime. No data is bundled.
 If you show or publish anything made with it, keep these credits visible
 (the in-app HUD shows a short version).
 
+## Code: GDGS (Gaussian splatting for Godot)
+
+`addons/gdgs` is GDGS v3.3.0 by ReconWorldLab
+(https://github.com/ReconWorldLab/godot-gaussian-splatting, commit
+c22024b), MIT License, copied unchanged; its licence is in
+`addons/gdgs/LICENSE`. Splat captures you add keep their own terms.
+
 ## Elevation detail: USGS 3DEP 1 m DEM (optional)
 
 `scripts/build_dem_tiles.py` (repo root) builds `dem_tiles/` from the USGS

@@ -7,6 +7,7 @@ var config: TerrainConfig
 var swarm: SwarmView
 var swarm_link: SwarmLink
 var swarm_layers: SwarmLayers
+var splats: Array = []
 
 var _label: Label
 var _attribution: Label
@@ -51,6 +52,14 @@ func _process(delta: float) -> void:
 				f["bytes_downloaded"] / 1048576.0, f["cache_hits"]],
 		"Right mouse / Tab: look   WASD QE: move   Shift: fast   Wheel: speed",
 	])
+	if not splats.is_empty():
+		var shown := 0
+		var points := 0
+		for gs: GeoSplat in splats:
+			if gs.splat != null:
+				shown += 1
+				points += gs.point_count()
+		_label.text += "\nSplats  %d of %d placed   %.2f M gaussians" % [shown, splats.size(), points / 1e6]
 	if swarm != null:
 		var lines := PackedStringArray([
 			"Swarm  %s   %s   t %.1f s   %s x%s   drones %d   not conforming %d   intent boxes %d   %s" % [
