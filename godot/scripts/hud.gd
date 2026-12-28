@@ -43,8 +43,9 @@ func _process(delta: float) -> void:
 		"%s   FPS %d" % [config.location_name, Engine.get_frames_per_second()],
 		"Camera  %.5f, %.5f   alt %.0f m   above ground %s" % [ll[1], ll[0], camera.global_position.y,
 				"?" if is_nan(agl) else "%.0f m" % agl],
-		"Tiles  visible %d   loaded %d   building %d   waiting %d   failed %d" % [s["visible"], s["ready"],
-				s["building"], s["requested"], s["failed"]],
+		"Tiles  visible %d (1 m detail %d)   loaded %d   building %d   waiting %d   failed %d   collision %d" % [
+				s["visible"], s["visible_detail"], s["ready"], s["building"], s["requested"], s["failed"],
+				s["colliders"]],
 		"Network  queued %d   in flight %d   downloaded %d (%.1f MB)   cache hits %d" % [
 				streamer.fetcher.queued_count(), streamer.fetcher.inflight_count(), f["responses_ok"],
 				f["bytes_downloaded"] / 1048576.0, f["cache_hits"]],
@@ -64,6 +65,8 @@ func _process(delta: float) -> void:
 		lines.append_array(PackedStringArray(swarm.recent_events))
 		_label.text += "\n" + "\n".join(lines)
 	var parts := ["Terrain: AWS Terrain Tiles. 3DEP, GMTED2010 and SRTM data courtesy of the U.S. Geological Survey (full list in ATTRIBUTION.md)"]
+	if config.has_detail():
+		parts.append("1 m terrain: USGS 3DEP")
 	if not config.imagery_url.is_empty():
 		parts.append("Imagery: USGS The National Map")
 	_attribution.text = "   ".join(parts)

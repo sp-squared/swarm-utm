@@ -5,7 +5,8 @@ extends RefCounted
 ## A tile splits into its 4 children when the camera is closer than
 ## tile_ground_size * lod_factor (3D distance to the tile's bounding box).
 ## Each zoom level therefore forms a ring around the camera, and the number of
-## tiles stays roughly constant whatever the altitude.
+## tiles stays roughly constant whatever the altitude. Inside the detail
+## source's bounds tiles may split deeper (TerrainConfig.max_zoom_for).
 
 
 ## Root tiles (at cfg.root_zoom) within cfg.view_radius_m of the camera.
@@ -44,7 +45,7 @@ static func distance_to_tile(frame: GeoFrame, key: int, cam: Vector3, height_ran
 
 static func should_split(frame: GeoFrame, key: int, distance: float, cfg: TerrainConfig) -> bool:
 	var z := Geo.key_z(key)
-	return z < cfg.max_zoom and distance < frame.tile_ground_size(z) * cfg.lod_factor
+	return z < cfg.max_zoom_for(key) and distance < frame.tile_ground_size(z) * cfg.lod_factor
 
 
 ## Pure selection (ignores what is loaded): the leaf tiles you would draw with

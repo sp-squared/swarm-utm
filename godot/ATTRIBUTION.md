@@ -4,6 +4,14 @@ This project downloads public map data at runtime. No data is bundled.
 If you show or publish anything made with it, keep these credits visible
 (the in-app HUD shows a short version).
 
+## Elevation detail: USGS 3DEP 1 m DEM (optional)
+
+`scripts/build_dem_tiles.py` (repo root) builds `dem_tiles/` from the USGS
+3D Elevation Program 1 m DEM (for Redlands: lidar project CA SoCal Wildfires
+B1 2018), public domain. Suggested credit: "1 m elevation: U.S. Geological
+Survey, 3D Elevation Program." The HUD adds "1 m terrain: USGS 3DEP" when
+the tiles are in use.
+
 ## Elevation: AWS Terrain Tiles (Terrarium PNG)
 
 Source: Terrain Tiles on the Registry of Open Data on AWS,

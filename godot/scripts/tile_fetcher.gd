@@ -1,6 +1,8 @@
 class_name TileFetcher
 extends Node
 ## Prioritized tile downloader with a disk cache in front of it.
+## Templates that are local paths (res://, user://, absolute) are read from
+## disk instead, without the cache; a missing file fails with code 404.
 ##
 ## Call begin_pass() once per streaming update, then request() for every tile
 ## you still want. Queued (not yet sent) requests that were not renewed in the
@@ -26,12 +28,15 @@ var stats := {
 	"cache_hits": 0,
 	"bytes_downloaded": 0,
 	"dropped_stale": 0,
+	"local_reads": 0,
 }
 
 var _pass := 0
 var _queued := {} ## id -> Job
 var _cache_hits: Array[Job] = []
 var _cache_hit_ids := {}
+var _local: Array[Job] = []
+var _local_ids := {}
 var _inflight := {} ## id -> Job
 var _free: Array[HTTPRequest] = []
 
@@ -69,7 +74,7 @@ func begin_pass() -> void:
 
 
 func queued_count() -> int:
-	return _queued.size() + _cache_hits.size()
+	return _queued.size() + _cache_hits.size() + _local.size()
 
 
 func inflight_count() -> int:
@@ -78,13 +83,13 @@ func inflight_count() -> int:
 
 func is_pending(layer: String, key: int) -> bool:
 	var id := _id(layer, key)
-	return _queued.has(id) or _inflight.has(id) or _cache_hit_ids.has(id)
+	return _queued.has(id) or _inflight.has(id) or _cache_hit_ids.has(id) or _local_ids.has(id)
 
 
 ## Lower priority = sooner.
 func request(layer: String, key: int, priority: float) -> void:
 	var id := _id(layer, key)
-	if _inflight.has(id) or _cache_hit_ids.has(id):
+	if _inflight.has(id) or _cache_hit_ids.has(id) or _local_ids.has(id):
 		return
 	var job: Job = _queued.get(id)
 	if job != null:
@@ -97,7 +102,11 @@ func request(layer: String, key: int, priority: float) -> void:
 	job.key = key
 	job.priority = priority
 	job.pass_id = _pass
-	if cache != null and cache.has(layer, key):
+	var template := str(url_templates.get(layer, ""))
+	if TerrainConfig.is_local_url(template):
+		_local.append(job)
+		_local_ids[id] = true
+	elif cache != null and cache.has(layer, key):
 		_cache_hits.append(job)
 		_cache_hit_ids[id] = true
 	elif offline or not url_templates.has(layer) or str(url_templates[layer]).is_empty():
@@ -122,6 +131,22 @@ func _process(_delta: float) -> void:
 			_queued[job.id] = job # Cache file vanished: fetch it instead.
 			continue
 		stats["cache_hits"] += 1
+		fetched.emit(job.layer, job.key, bytes, true)
+
+	# 1b. Local files (same per-frame budget as cache hits).
+	n = mini(cache_reads_per_frame, _local.size())
+	for i in n:
+		var job: Job = _local.pop_front()
+		_local_ids.erase(job.id)
+		var path := Geo.format_url(url_templates[job.layer], job.key)
+		if not FileAccess.file_exists(path):
+			_fail_later(job.layer, job.key, 404)
+			continue
+		var bytes := FileAccess.get_file_as_bytes(path)
+		if bytes.is_empty():
+			_fail_later(job.layer, job.key, 404)
+			continue
+		stats["local_reads"] += 1
 		fetched.emit(job.layer, job.key, bytes, true)
 
 	# 2. Drop stale queued jobs.

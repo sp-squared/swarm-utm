@@ -83,6 +83,44 @@ Each Godot window, like each browser tab, has its own replay clock on the server
 
 ![GIS layers: Gi* hot spots, building exposure, LoS events and hub buffers](figures/godot_gis.png)
 
+## Street-level ground: 1 m USGS 3DEP tiles
+
+AWS Terrain Tiles stop at z15, about 16 m between vertices, so curbs, freeway cuts and the terraced hills south of
+downtown are smoothed away. `scripts/build_dem_tiles.py` samples the USGS 3DEP 1 m DEM (bare-earth lidar) onto the
+same Terrarium tile grid at z16-z17, and the viewer uses those tiles inside their area and AWS everywhere else:
+
+```bash
+pip install -r requirements-dem.txt                 # rasterio, pyproj, pillow
+python scripts/build_dem_tiles.py                   # downtown Redlands, 3 km around: 845 tiles, about 50 MB, about a minute
+python scripts/build_dem_tiles.py --radius 5000     # bigger area
+python scripts/build_dem_tiles.py --lat .. --lon .. --dem a.tif b.tif --out <folder>   # elsewhere, your own DEMs
+```
+
+* **Source**: the Redlands preset reads six 10 km 1 m DEM tiles (lidar project CA SoCal Wildfires B1 2018) from the
+  public USGS bucket. They are cloud-optimized GeoTIFFs, so only the area asked for is downloaded. No account or key.
+  For another US area, find its 1 m tiles in the National Map downloader and pass them with `--dem`.
+* **Output**: `godot/dem_tiles/{z}/{x}/{y}.png` plus `tiles.json` (bounds, zooms, sources). The folder is git-ignored
+  and has a `.gdignore`, so Godot reads the raw files instead of importing them as textures.
+* **In the viewer** (`terrain_config.cfg`, `[detail]`): inside the bounds, tiles from z16 down use the 1 m source,
+  and meshes go on to z19 (about 1 m between vertices), cut out of the z17 tiles. A detail tile that is missing falls
+  back to the AWS tile for that spot, and without the folder the viewer is as before. The HUD shows how many visible
+  tiles are 1 m. `--no-detail` switches it off; `--detail-url=` points elsewhere (an `https://` template works too,
+  with `bounds` set).
+* **Checked**: over downtown the 1 m tiles agree with AWS z15 to a median of 0.5 m (mean +0.45 m, 95 % within 2.3 m),
+  so the seam at the edge of the area is small. The DEM is bare earth, so buildings and trees are not in it; buildings
+  come from the twin's OSM footprints as before.
+
+![Hills south of downtown Redlands: AWS z15 (top) and 1 m 3DEP (bottom)](figures/godot_1m_terrain.png)
+
+## Collision
+
+The drawn ground near the camera has collision: each visible tile within `[collision] radius_m` (600 m) of the
+camera gets a `StaticBody3D` with a `HeightMapShape3D` that matches its mesh vertices, on physics layer `layer` (1).
+Bodies follow the level of detail on screen (1 m cells under a low camera, coarser further out) and are freed with
+their tiles. So a `RigidBody3D`, `CharacterBody3D` or `VehicleBody3D` dropped into the scene lands on the terrain,
+and `PhysicsDirectSpaceState3D.intersect_ray` gives ground hits. Drones from the twin feed are drawn where the sim
+puts them and don't collide. `--no-collision` switches it off.
+
 ## Frames and heights
 
 The protocol (`swarm_sim/cesium/protocol.py`) sends the sim's local frame: x east, y north, z up, metres, z above the
@@ -97,7 +135,8 @@ is for display.
 
 ```bash
 godot --headless --path godot --import
-godot --headless --path godot -s res://tests/run_tests.gd               # 72 offline tests, incl. the frame mapping
+godot --headless --path godot -s res://tests/run_tests.gd               # 108 offline tests, incl. the frame mapping,
+                                                                        # 1 m detail with fallback, and collision
 godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --no-imagery
 ```
 
@@ -109,8 +148,7 @@ godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --n
 
 * Buildings are flat-roofed prisms from OSM, at the sim's heights; most OSM buildings have no height tag, so their
   heights are defaults (the lighter grey ones).
-* Elevation to z15 (about 16 m between vertices). For finer ground, serve your own Terrarium tiles from 3DEP 1 m DEMs
-  and set `elevation_url`.
+* Elevation to z15 (about 16 m between vertices) outside the 1 m area you build with `scripts/build_dem_tiles.py`.
 * Imagery uses the USGS service; keep the credit line (`godot/ATTRIBUTION.md`).
 * Video recording is only in the CesiumJS page so far. The corridor fill is skipped for polygons with holes
   (their outline is drawn).

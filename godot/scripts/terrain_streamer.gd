@@ -6,11 +6,19 @@ extends Node3D
 ## Display rule for each quadtree node the camera wants split: if all four
 ## children can be drawn, draw them; otherwise draw this tile (if loaded) so
 ## there is never a hole or an overlap while finer tiles load.
+##
+## Elevation comes from elevation_url, or from the detail source (1 m tiles)
+## inside its bounds. Tiles deeper than a source's deepest zoom are cut out of
+## that zoom's tile, for elevation and imagery alike. Visible tiles within
+## collision_radius_m of the camera get height-map collision (StaticBody3D).
 
 signal tile_ready(key: int)
 
 const LAYER_ELEVATION := "elevation"
 const LAYER_IMAGERY := "imagery"
+const LAYER_DETAIL := "elevation_detail"
+## Collision bodies created per streaming pass (spreads the cost).
+const COLLIDERS_PER_PASS := 16
 
 enum State { NONE, REQUESTED, BUILDING, READY, FAILED }
 
@@ -41,6 +49,10 @@ var stats := {
 	"imagery_failed": 0,
 	"evicted": 0,
 	"visible_by_zoom": {},
+	"visible_detail": 0,
+	"detail_missing": 0,
+	"colliders": 0,
+	"imagery_tiles": 0,
 }
 
 var _shader: Shader = preload("res://shaders/terrain.gdshader")
@@ -52,6 +64,12 @@ var _mutex := Mutex.new()
 var _results: Array[Dictionary] = []
 var _tasks := {} ## token -> WorkerThreadPool task id
 var _next_token := 0
+## Fetch id (layer:src_key) -> {entry key: true} waiting on that source tile.
+var _waiting := {}
+## Imagery source key -> ImageryTile, shared by the tiles cut out of it.
+var _imagery := {}
+## Entry key -> StaticBody3D for tiles with collision.
+var _colliders := {}
 
 
 class TileEntry:
@@ -67,8 +85,19 @@ class TileEntry:
 	var last_pass := 0
 	var last_used_s := 0.0
 	var retry_at_s := 0.0
-	var imagery_state := State.NONE
-	var imagery_texture: Texture2D
+	## Elevation source (see TerrainConfig.elevation_source).
+	var src_layer := ""
+	var src_key := -1
+	var src_rect := Vector3(0.0, 0.0, 1.0) ## u0, v0, span
+	var use_base := false
+	var from_detail := false
+	var img_key := -1
+	var img_rect := Vector3(0.0, 0.0, 1.0)
+
+
+class ImageryTile:
+	var state := State.NONE
+	var texture: Texture2D
 
 
 func setup(p_config: TerrainConfig, p_camera: Node3D) -> void:
@@ -79,7 +108,14 @@ func setup(p_config: TerrainConfig, p_camera: Node3D) -> void:
 	fetcher = TileFetcher.new()
 	fetcher.name = "TileFetcher"
 	add_child(fetcher)
-	var templates := {LAYER_ELEVATION: config.elevation_url, LAYER_IMAGERY: config.imagery_url}
+	var templates := {LAYER_ELEVATION: config.elevation_url, LAYER_IMAGERY: config.imagery_url,
+		LAYER_DETAIL: config.detail_url if config.has_detail() else ""}
+	if config.has_detail():
+		print("Terrain detail: %s, zoom %d-%d (meshes to %d)" % [config.detail_url, config.detail_min_zoom,
+				config.detail_max_zoom, config.detail_mesh_max_zoom])
+	elif not config.detail_url.is_empty():
+		print("Terrain detail: no tiles.json for %s (build them with scripts/build_dem_tiles.py); using elevation_url only."
+				% config.detail_url)
 	fetcher.setup(cache, templates, config.max_concurrent_requests, config.user_agent, config.offline,
 			config.resolve_proxy())
 	fetcher.fetched.connect(_on_fetched)
@@ -98,6 +134,11 @@ func recenter(lat: float, lon: float) -> void:
 			e.node.queue_free()
 	_entries.clear()
 	_visible.clear()
+	_waiting.clear()
+	_imagery.clear()
+	for key: int in _colliders:
+		(_colliders[key] as Node).queue_free()
+	_colliders.clear()
 	_update_timer = 0.0
 
 
@@ -129,6 +170,7 @@ func update_now() -> void:
 	for root in TileQuadtree.root_tiles(frame, cam, config):
 		_visit(root, cam, wanted)
 	_apply_visibility(wanted, cam)
+	_update_collision(cam)
 	_evict()
 	_update_stats()
 
@@ -192,14 +234,42 @@ func _ensure_requested(e: TileEntry, dist: float) -> void:
 	match e.state:
 		State.NONE:
 			e.state = State.REQUESTED
-			fetcher.request(LAYER_ELEVATION, e.key, _priority(e.key, dist))
+			_request_elevation(e, dist)
 		State.REQUESTED:
 			# Renews the priority, or re-queues it if it was dropped as stale.
-			fetcher.request(LAYER_ELEVATION, e.key, _priority(e.key, dist))
+			_request_elevation(e, dist)
 		State.FAILED:
 			if _now() >= e.retry_at_s:
 				e.state = State.REQUESTED
-				fetcher.request(LAYER_ELEVATION, e.key, _priority(e.key, dist))
+				_request_elevation(e, dist)
+
+
+func _request_elevation(e: TileEntry, dist: float) -> void:
+	var src := config.elevation_source(e.key, e.use_base)
+	e.src_layer = src["layer"]
+	e.src_key = src["src_key"]
+	e.src_rect = Vector3(src["u0"], src["v0"], src["span"])
+	var id := _fetch_id(e.src_layer, e.src_key)
+	if not _waiting.has(id):
+		_waiting[id] = {}
+	_waiting[id][e.key] = true
+	fetcher.request(e.src_layer, e.src_key, _priority(e.key, dist))
+
+
+static func _fetch_id(layer: String, key: int) -> String:
+	return layer + ":" + str(key)
+
+
+## Entries waiting on a fetched source tile (and still wanting it).
+func _take_waiting(layer: String, src_key: int) -> Array[TileEntry]:
+	var out: Array[TileEntry] = []
+	var waiting: Dictionary = _waiting.get(_fetch_id(layer, src_key), {})
+	_waiting.erase(_fetch_id(layer, src_key))
+	for key: int in waiting:
+		var e: TileEntry = _entries.get(key)
+		if e != null and e.state == State.REQUESTED and e.src_layer == layer and e.src_key == src_key:
+			out.append(e)
+	return out
 
 
 func _apply_visibility(wanted: Dictionary, cam: Vector3) -> void:
@@ -216,12 +286,23 @@ func _apply_visibility(wanted: Dictionary, cam: Vector3) -> void:
 
 
 func _ensure_imagery(e: TileEntry, cam: Vector3) -> void:
-	if config.imagery_url.is_empty() or Geo.key_z(e.key) > config.imagery_max_zoom:
+	if config.imagery_url.is_empty():
 		return
-	if e.imagery_state == State.NONE or e.imagery_state == State.REQUESTED:
-		e.imagery_state = State.REQUESTED
-		var dist := TileQuadtree.distance_to_tile(frame, e.key, cam, _height_range(e.key))
-		fetcher.request(LAYER_IMAGERY, e.key, _priority(e.key, dist) + 1.0)
+	if e.img_key < 0:
+		var win := Geo.ancestor_window(e.key, config.imagery_max_zoom)
+		e.img_key = win[0]
+		e.img_rect = Vector3(win[1], win[2], win[3])
+	var tile: ImageryTile = _imagery.get(e.img_key)
+	if tile == null:
+		tile = ImageryTile.new()
+		_imagery[e.img_key] = tile
+	match tile.state:
+		State.READY:
+			_apply_texture(e)
+		State.NONE, State.REQUESTED:
+			tile.state = State.REQUESTED
+			var dist := TileQuadtree.distance_to_tile(frame, e.key, cam, _height_range(e.key))
+			fetcher.request(LAYER_IMAGERY, e.img_key, _priority(e.key, dist) + 1.0)
 
 
 func _evict() -> void:
@@ -251,52 +332,80 @@ func _evict() -> void:
 	for e in to_remove:
 		if e.node != null:
 			e.node.queue_free()
+		_remove_collider(e.key)
 		_entries.erase(e.key)
 		_visible.erase(e.key)
 	stats["evicted"] += to_remove.size()
+	if not to_remove.is_empty():
+		# Drop imagery no remaining tile uses (in flight ones stay until done).
+		var used := {}
+		for key: int in _entries:
+			used[(_entries[key] as TileEntry).img_key] = true
+		for img_key: int in _imagery.keys():
+			if not used.has(img_key) and (_imagery[img_key] as ImageryTile).state != State.REQUESTED:
+				_imagery.erase(img_key)
+		for id: String in _waiting.keys():
+			var waiting: Dictionary = _waiting[id]
+			for key: int in waiting.keys():
+				if not _entries.has(key):
+					waiting.erase(key)
+			if waiting.is_empty():
+				_waiting.erase(id)
 
 
 func _on_fetched(layer: String, key: int, bytes: PackedByteArray, _from_cache: bool) -> void:
-	var e: TileEntry = _entries.get(key)
-	if e == null:
-		return
-	if layer == LAYER_ELEVATION:
-		if e.state != State.REQUESTED:
+	if layer == LAYER_IMAGERY:
+		var tile: ImageryTile = _imagery.get(key)
+		if tile == null:
 			return
-		e.state = State.BUILDING
-		var token := _next_token
-		_next_token += 1
-		var ground := frame.tile_ground_size(Geo.key_z(key))
-		_tasks[token] = WorkerThreadPool.add_task(_build_task.bind(token, key, bytes, ground),
-				false, "terrain tile " + Geo.key_to_string(key))
-	elif layer == LAYER_IMAGERY:
 		var img := TileMeshBuilder.decode_image(bytes)
 		if img == null:
-			e.imagery_state = State.FAILED
+			tile.state = State.FAILED
 			stats["imagery_failed"] += 1
 			return
 		img.generate_mipmaps()
-		e.imagery_texture = ImageTexture.create_from_image(img)
-		e.imagery_state = State.READY
-		_apply_texture(e)
+		tile.texture = ImageTexture.create_from_image(img)
+		tile.state = State.READY
+		for k: int in _entries:
+			var e: TileEntry = _entries[k]
+			if e.img_key == key:
+				_apply_texture(e)
+		return
+	# Elevation (base or detail): build every tile waiting on this source tile.
+	for e in _take_waiting(layer, key):
+		e.state = State.BUILDING
+		e.from_detail = layer == LAYER_DETAIL
+		var token := _next_token
+		_next_token += 1
+		var ground := frame.tile_ground_size(Geo.key_z(e.key))
+		_tasks[token] = WorkerThreadPool.add_task(_build_task.bind(token, e.key, bytes, ground, e.src_rect),
+				false, "terrain tile " + Geo.key_to_string(e.key))
 
 
 func _on_failed(layer: String, key: int, code: int) -> void:
-	var e: TileEntry = _entries.get(key)
-	if e == null:
+	if layer == LAYER_IMAGERY:
+		var tile: ImageryTile = _imagery.get(key)
+		if tile != null:
+			tile.state = State.FAILED
+		stats["imagery_failed"] += 1
 		return
-	if layer == LAYER_ELEVATION:
+	for e in _take_waiting(layer, key):
+		if layer == LAYER_DETAIL:
+			# No detail tile here (outside the lidar, or not built): use the base terrain.
+			e.use_base = true
+			e.state = State.NONE
+			stats["detail_missing"] += 1
+			continue
 		e.state = State.FAILED
 		e.retry_at_s = _now() + RETRY_AFTER_S
 		if code != 0:
 			push_warning("Elevation tile %s failed (code %d)" % [Geo.key_to_string(key), code])
-	else:
-		e.imagery_state = State.FAILED
-		stats["imagery_failed"] += 1
+	if layer == LAYER_DETAIL:
+		_update_timer = 0.0 # Request the fallback on the next frame.
 
 
 ## Runs on a worker thread: decode + mesh arrays only, no scene access.
-func _build_task(token: int, key: int, bytes: PackedByteArray, ground: float) -> void:
+func _build_task(token: int, key: int, bytes: PackedByteArray, ground: float, rect: Vector3) -> void:
 	var t0 := Time.get_ticks_usec()
 	var result := {}
 	var img := TileMeshBuilder.decode_image(bytes)
@@ -304,7 +413,7 @@ func _build_task(token: int, key: int, bytes: PackedByteArray, ground: float) ->
 		result = {"error": "could not decode image"}
 	else:
 		result = TileMeshBuilder.build_from_image(img, config.elevation_encoding_id(), config.mesh_segments,
-				ground, config.vertical_exaggeration)
+				ground, config.vertical_exaggeration, rect.x, rect.y, rect.z)
 	result["key"] = key
 	result["token"] = token
 	result["build_ms"] = (Time.get_ticks_usec() - t0) / 1000.0
@@ -369,9 +478,15 @@ func _create_node(e: TileEntry, r: Dictionary) -> void:
 
 
 func _apply_texture(e: TileEntry) -> void:
-	if e.material == null or e.imagery_texture == null:
+	if e.material == null or e.img_key < 0:
 		return
-	e.material.set_shader_parameter("albedo_tex", e.imagery_texture)
+	var tile: ImageryTile = _imagery.get(e.img_key)
+	if tile == null or tile.texture == null:
+		return
+	if e.material.get_shader_parameter("albedo_tex") == tile.texture:
+		return
+	e.material.set_shader_parameter("albedo_tex", tile.texture)
+	e.material.set_shader_parameter("uv_rect", Vector4(e.img_rect.x, e.img_rect.y, e.img_rect.z, e.img_rect.z))
 	e.material.set_shader_parameter("has_texture", true)
 	stats["imagery_applied"] += 1
 
@@ -383,7 +498,7 @@ func get_height_at(p: Vector3) -> float:
 		return NAN
 	var mx := frame.local_to_merc_x(p)
 	var my := frame.local_to_merc_y(p)
-	for z in range(config.max_zoom, config.root_zoom - 1, -1):
+	for z in range(config.deepest_zoom(), config.root_zoom - 1, -1):
 		var x := Geo.merc_to_tile_x(mx, z)
 		var y := Geo.merc_to_tile_y(my, z)
 		var e: TileEntry = _entries.get(Geo.make_key(z, x, y))
@@ -411,7 +526,95 @@ func _update_stats() -> void:
 		var z := Geo.key_z(key)
 		by_zoom[z] = int(by_zoom.get(z, 0)) + 1
 	stats["visible_by_zoom"] = by_zoom
+	var detail := 0
+	for key: int in _visible:
+		if (_entries[key] as TileEntry).from_detail:
+			detail += 1
+	stats["visible_detail"] = detail
+	stats["colliders"] = _colliders.size()
+	stats["imagery_tiles"] = _imagery.size()
 
 
 func _now() -> float:
 	return Time.get_ticks_msec() / 1000.0
+
+
+# --- Collision ---------------------------------------------------------------
+
+## Keeps height-map collision on the visible tiles within collision_radius_m
+## (horizontally) of the camera. Visible tiles never overlap, so the bodies
+## form one continuous ground at the drawn level of detail.
+func _update_collision(cam: Vector3) -> void:
+	if not config.collision_enabled or config.collision_radius_m <= 0.0:
+		for key: int in _colliders.keys():
+			_remove_collider(key)
+		return
+	var r := config.collision_radius_m
+	var want := {}
+	for key: int in _visible:
+		var rect := TileQuadtree.tile_rect(frame, key)
+		var dx := maxf(maxf(rect.position.x - cam.x, 0.0), cam.x - rect.end.x)
+		var dz := maxf(maxf(rect.position.y - cam.z, 0.0), cam.z - rect.end.y)
+		if dx * dx + dz * dz <= r * r:
+			want[key] = true
+	for key: int in _colliders.keys():
+		if not want.has(key):
+			_remove_collider(key)
+	var made := 0
+	# Finest (nearest) tiles first, so the ground under the camera is solid first.
+	var keys: Array = want.keys()
+	keys.sort_custom(func(a: int, b: int) -> bool:
+		return Geo.key_z(a) > Geo.key_z(b))
+	for key: int in keys:
+		if _colliders.has(key):
+			continue
+		if made >= COLLIDERS_PER_PASS:
+			_update_timer = 0.0 # Continue on the next frame.
+			break
+		var e: TileEntry = _entries[key]
+		var body := make_collider(e.heights, e.n, frame.tile_ground_size(Geo.key_z(key)),
+				config.vertical_exaggeration, config.collision_layer)
+		body.name = "Collision_" + Geo.key_to_string(key).replace("/", "_")
+		body.position = frame.tile_origin_local(key)
+		add_child(body)
+		_colliders[key] = body
+		made += 1
+
+
+func _remove_collider(key: int) -> void:
+	var body: Node = _colliders.get(key)
+	if body != null:
+		body.queue_free()
+		_colliders.erase(key)
+
+
+## True when tile `key` currently has collision.
+func has_collision(key: int) -> bool:
+	return _colliders.has(key)
+
+
+## A StaticBody3D whose origin is the tile's north-west corner (like the
+## tile's mesh), with a HeightMapShape3D matching the mesh vertices exactly.
+## Heights are stored divided by the cell size and the shape scaled uniformly
+## by it, because collision shapes do not support non-uniform scale.
+static func make_collider(heights: PackedFloat32Array, n: int, ground_size: float, exaggeration: float,
+		layer: int = 1) -> StaticBody3D:
+	var step := ground_size / float(n - 1)
+	var data := PackedFloat32Array()
+	data.resize(n * n)
+	for i in n * n:
+		data[i] = heights[i] * exaggeration / step
+	var shape := HeightMapShape3D.new()
+	shape.map_width = n
+	shape.map_depth = n
+	shape.map_data = data
+	var cs := CollisionShape3D.new()
+	cs.shape = shape
+	cs.scale = Vector3.ONE * step
+	# The shape is centred on its node; the tile's origin is its NW corner.
+	cs.position = Vector3(ground_size * 0.5, 0.0, ground_size * 0.5)
+	var body := StaticBody3D.new()
+	body.collision_layer = layer
+	body.collision_mask = 0
+	body.add_child(cs)
+	return body

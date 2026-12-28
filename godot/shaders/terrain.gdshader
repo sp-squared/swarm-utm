@@ -5,6 +5,9 @@ render_mode cull_disabled;
 
 uniform sampler2D albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
 uniform bool has_texture = false;
+// Part of the imagery tile this mesh covers (offset xy, size zw), for tiles
+// deeper than the imagery's own zoom.
+uniform vec4 uv_rect = vec4(0.0, 0.0, 1.0, 1.0);
 uniform float exaggeration = 1.0;
 uniform vec4 tint : source_color = vec4(1.0);
 
@@ -36,7 +39,7 @@ void fragment() {
 	}
 	vec3 col;
 	if (has_texture) {
-		col = texture(albedo_tex, UV).rgb;
+		col = texture(albedo_tex, uv_rect.xy + UV * uv_rect.zw).rgb;
 	} else {
 		vec3 up_view = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
 		float slope = 1.0 - clamp(abs(dot(NORMAL, up_view)), 0.0, 1.0);
