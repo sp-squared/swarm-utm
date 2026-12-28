@@ -22,6 +22,16 @@ func _initialize() -> void:
 	_test_config()
 	_test_swarm_frames()
 	_test_swarm_layers()
+	_test_ancestor_window()
+	_test_mesh_subrect()
+	_test_detail_config()
+	_run_async_tests()
+
+
+## Tests that need frames (fetcher, physics) run after the synchronous ones.
+func _run_async_tests() -> void:
+	await _test_collision_shape()
+	await _test_streamer_detail_and_collision()
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
 
@@ -247,3 +257,260 @@ func _test_swarm_layers() -> void:
 		min_z = minf(min_z, v.z)
 	check(top == 12.0 and min_z == -20.0, "prism height and north is -Z")
 	check(not SwarmLayers.add_prism(st, [[0, 0], [1, 1]], 0.0, 1.0, Color.GRAY), "degenerate footprint skipped")
+
+
+func _test_ancestor_window() -> void:
+	var key := Geo.make_key(19, 4 * 91475 + 3, 4 * 209333 + 1)
+	var w := Geo.ancestor_window(key, 17)
+	check(w[0] == Geo.make_key(17, 91475, 209333), "z19 tile cut from its z17 ancestor")
+	check(is_equal_approx(w[1], 0.75) and is_equal_approx(w[2], 0.25) and is_equal_approx(w[3], 0.25),
+			"window inside the ancestor (%s)" % str(w))
+	var same := Geo.ancestor_window(key, 19)
+	check(same[0] == key and same[3] == 1.0, "no cut at or above its own zoom")
+	var deeper := Geo.ancestor_window(key, 22)
+	check(deeper[0] == key, "deeper source zoom keeps the tile")
+
+
+func _test_mesh_subrect() -> void:
+	# Heights rise 1 m per pixel east and 2 m per pixel south. The south-east
+	# quarter seen as its own tile must match the full tile's south-east part.
+	var img := _make_tile(func(x: int, y: int) -> float: return float(x) + 2.0 * float(y))
+	var full := TileMeshBuilder.build_from_image(img, TileMeshBuilder.ENCODING_TERRARIUM, 64, 1000.0, 1.0)
+	var quarter := TileMeshBuilder.build_from_image(img, TileMeshBuilder.ENCODING_TERRARIUM, 32, 500.0, 1.0,
+			0.5, 0.5, 0.5)
+	var worst := 0.0
+	for j in 33:
+		for i in 33:
+			var a := TileMeshBuilder.sample_grid(quarter["heights"], quarter["n"], i / 32.0, j / 32.0)
+			var b := TileMeshBuilder.sample_grid(full["heights"], full["n"], 0.5 + i / 64.0, 0.5 + j / 64.0)
+			worst = maxf(worst, absf(a - b))
+	check(worst < 0.02, "sub-rectangle matches the full tile (worst %f m)" % worst)
+	var verts: PackedVector3Array = quarter["vertices"]
+	check(absf(verts[32].x - 500.0) < 0.01, "sub-rectangle mesh spans its own ground size")
+
+
+func _test_detail_config() -> void:
+	var cfg := TerrainConfig.new()
+	check(not cfg.has_detail(), "no detail source by default")
+	var tile15 := Geo.make_key(15, 5717, 13083)
+	var w := Geo.merc_x_to_lon(Geo.tile_west(15, 5717))
+	var e := Geo.merc_x_to_lon(Geo.tile_west(15, 5718))
+	var n := Geo.merc_y_to_lat(Geo.tile_north(15, 13083))
+	var s := Geo.merc_y_to_lat(Geo.tile_north(15, 13084))
+	cfg.detail_url = "https://tiles.example/{z}/{x}/{y}.png"
+	cfg.detail_bounds = "%.9f,%.9f,%.9f,%.9f" % [w, s, e, n]
+	cfg._validate()
+	check(cfg.has_detail(), "detail bounds parsed")
+	var inside := Geo.make_key(19, 5717 * 16 + 7, 13083 * 16 + 9)
+	var outside := Geo.make_key(19, 5718 * 16 + 1, 13083 * 16 + 9)
+	check(cfg.tile_in_detail(tile15) and cfg.tile_in_detail(inside), "tiles inside the bounds")
+	check(not cfg.tile_in_detail(outside), "neighbour tile only touches the bounds")
+	check(cfg.max_zoom_for(inside) == 19 and cfg.max_zoom_for(outside) == cfg.max_zoom, "deeper meshes only inside")
+	check(cfg.deepest_zoom() == 19, "deepest zoom")
+	var src := cfg.elevation_source(inside)
+	check(src["layer"] == TerrainStreamer.LAYER_DETAIL and Geo.key_z(src["src_key"]) == 17
+			and is_equal_approx(src["span"], 0.25), "z19 inside: cut from a z17 detail tile")
+	src = cfg.elevation_source(inside, true)
+	check(src["layer"] == TerrainStreamer.LAYER_ELEVATION and src["src_key"] == tile15
+			and is_equal_approx(src["span"], 1.0 / 16.0), "fallback: cut from the z15 base tile")
+	src = cfg.elevation_source(tile15)
+	check(src["layer"] == TerrainStreamer.LAYER_ELEVATION and src["src_key"] == tile15, "z15 stays on the base source")
+	# tiles.json next to a local folder fills bounds and zooms.
+	var dir := "user://test_meta_%d" % Time.get_ticks_usec()
+	DirAccess.make_dir_recursive_absolute(dir)
+	var f := FileAccess.open(dir + "/tiles.json", FileAccess.WRITE)
+	f.store_string(JSON.stringify({"bounds": [w, s, e, n], "minzoom": 16, "maxzoom": 18}))
+	f.close()
+	var cfg2 := TerrainConfig.new()
+	cfg2.apply_cmdline(PackedStringArray(["--detail-url=" + dir + "/{z}/{x}/{y}.png", "--no-collision"]))
+	check(cfg2.has_detail() and cfg2.detail_max_zoom == 18 and cfg2.tile_in_detail(inside), "tiles.json read")
+	check(not cfg2.collision_enabled, "--no-collision")
+	cfg2.apply_cmdline(PackedStringArray(["--no-detail"]))
+	check(not cfg2.has_detail(), "--no-detail")
+	check(TerrainConfig.is_local_url("res://a/{z}.png") and TerrainConfig.is_local_url("C:/tiles/{z}.png")
+			and not TerrainConfig.is_local_url("https://x/{z}.png"), "local template detection")
+	DirAccess.remove_absolute(dir + "/tiles.json")
+	DirAccess.remove_absolute(dir)
+
+
+func _test_collision_shape() -> void:
+	# A tilted, curved 200 m tile with exaggeration: rays must hit the mesh's
+	# own surface. Planar cells are exact; the curved part within centimetres.
+	var n := 33
+	var heights := PackedFloat32Array()
+	heights.resize(n * n)
+	for j in n:
+		for i in n:
+			heights[j * n + i] = 300.0 + 2.0 * i + 1.0 * j + 3.0 * sin(i * 0.3)
+	var ground := 200.0
+	var body := TerrainStreamer.make_collider(heights, n, ground, 1.5)
+	body.position = Vector3(1000.0, 0.0, -500.0)
+	root.add_child(body)
+	await physics_frame
+	await physics_frame
+	var space := root.get_world_3d().direct_space_state
+	var worst := 0.0
+	var hits := 0
+	for p in [[0.5, 0.5], [0.1, 0.9], [0.77, 0.23], [0.0, 0.0], [0.999, 0.999], [0.33, 0.66]]:
+		var local := Vector3(p[0] * ground, 0.0, p[1] * ground)
+		var at := body.position + local
+		var q := PhysicsRayQueryParameters3D.create(at + Vector3(0, 2000, 0), at - Vector3(0, 2000, 0))
+		var hit := space.intersect_ray(q)
+		if hit.is_empty():
+			continue
+		hits += 1
+		# Expected: the mesh triangle under the point (bilinear on a planar part).
+		var expected := TileMeshBuilder.sample_grid(heights, n, p[0], p[1]) * 1.5
+		worst = maxf(worst, absf((hit["position"] as Vector3).y - expected))
+	check(hits == 6, "rays hit the height-map collision (%d of 6)" % hits)
+	check(worst < 0.15, "collision height matches the mesh (worst %.3f m)" % worst)
+	var miss := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(900, 2000, 0), Vector3(900, -2000, 0)))
+	check(miss.is_empty(), "no collision outside the tile")
+	print("  collision shape: worst %.3f m over 6 rays" % worst)
+	body.queue_free()
+
+
+## End to end on synthetic local tiles: base ground at 400 m, a detail area
+## at 500 m over one z15 tile with one z17 tile missing.
+func _test_streamer_detail_and_collision() -> void:
+	var dir := "user://test_tiles_%d" % Time.get_ticks_usec()
+	var lat := 34.0556
+	var lon := -117.1825
+	var cx := Geo.merc_to_tile_x(Geo.lon_to_merc_x(lon), 15)
+	var cy := Geo.merc_to_tile_y(Geo.lat_to_merc_y(lat), 15)
+	var base_png := _make_tile(func(_x: int, _y: int) -> float: return 400.0, 64).save_png_to_buffer()
+	var detail_png := _make_tile(func(_x: int, _y: int) -> float: return 500.0, 64).save_png_to_buffer()
+	var photo := Image.create(32, 32, false, Image.FORMAT_RGB8)
+	photo.fill(Color(0.2, 0.6, 0.3))
+	var photo_jpg := photo.save_jpg_to_buffer(0.9)
+	for dy in range(-2, 3):
+		for dx in range(-2, 3):
+			_write_tile(dir + "/base", Geo.make_key(15, cx + dx, cy + dy), base_png)
+			_write_tile(dir + "/imagery", Geo.make_key(15, cx + dx, cy + dy), photo_jpg)
+			if dx % 2 == 0 and dy % 2 == 0:
+				_write_tile(dir + "/base", Geo.parent_key(Geo.make_key(15, cx + dx, cy + dy)), base_png)
+	# The z17 tile next to the one under the centre (east, or west at the
+	# edge of the z15 tile) stays missing; probe is its middle.
+	var frame := GeoFrame.new(lat, lon)
+	var c17x := Geo.merc_to_tile_x(Geo.lon_to_merc_x(lon), 17)
+	var c17y := Geo.merc_to_tile_y(Geo.lat_to_merc_y(lat), 17)
+	var mk := Geo.make_key(17, c17x + 1, c17y)
+	if Geo.parent_key(Geo.parent_key(mk)) != Geo.make_key(15, cx, cy):
+		mk = Geo.make_key(17, c17x - 1, c17y)
+	# (Off the exact middle: that is a corner shared by four z19 bodies, where
+	# a ray can slip between them under Jolt.)
+	var probe := frame.tile_origin_local(mk) + Vector3(0.53, 0.0, 0.47) * frame.tile_ground_size(17)
+	for k16 in Geo.child_keys(Geo.make_key(15, cx, cy)):
+		_write_tile(dir + "/detail", k16, detail_png)
+		for k17 in Geo.child_keys(k16):
+			if k17 != mk:
+				_write_tile(dir + "/detail", k17, detail_png)
+	var w := Geo.merc_x_to_lon(Geo.tile_west(15, cx))
+	var e := Geo.merc_x_to_lon(Geo.tile_west(15, cx + 1))
+	var n := Geo.merc_y_to_lat(Geo.tile_north(15, cy))
+	var s := Geo.merc_y_to_lat(Geo.tile_north(15, cy + 1))
+	var mf := FileAccess.open(dir + "/detail/tiles.json", FileAccess.WRITE)
+	mf.store_string(JSON.stringify({"bounds": [w, s, e, n], "minzoom": 16, "maxzoom": 17}))
+	mf.close()
+
+	var cfg := TerrainConfig.new()
+	cfg.center_lat = lat
+	cfg.center_lon = lon
+	cfg.root_zoom = 14
+	cfg.max_zoom = 15
+	cfg.view_radius_m = 300.0
+	cfg.mesh_segments = 32
+	cfg.imagery_url = dir + "/imagery/{z}/{x}/{y}.png"
+	cfg.imagery_max_zoom = 15
+	cfg.cache_enabled = false
+	cfg.elevation_url = dir + "/base/{z}/{x}/{y}.png"
+	cfg.detail_url = dir + "/detail/{z}/{x}/{y}.png"
+	cfg.collision_radius_m = 300.0
+	cfg._validate()
+	check(cfg.has_detail(), "streamer test: detail source on")
+	var cam := Node3D.new()
+	root.add_child(cam)
+	cam.position = Vector3(0.0, 515.0, 0.0)
+	var streamer := TerrainStreamer.new()
+	root.add_child(streamer)
+	streamer.setup(cfg, cam)
+	var settled := 0
+	for i in 600:
+		await process_frame
+		var busy: int = streamer.fetcher.queued_count() + streamer.fetcher.inflight_count() \
+				+ int(streamer.stats["building"]) + int(streamer.stats["requested"])
+		settled = settled + 1 if busy == 0 and int(streamer.stats["visible"]) > 0 else 0
+		if settled > 20:
+			break
+	for i in 3:
+		await physics_frame
+	var st := streamer.stats
+	var by_zoom: Dictionary = st["visible_by_zoom"]
+	print("  streamer: visible %d %s, detail %d, missing %d, colliders %d" % [st["visible"], str(by_zoom),
+			st["visible_detail"], st["detail_missing"], st["colliders"]])
+	check(settled > 20, "streamer settled")
+	check(by_zoom.has(19), "z19 meshes under the camera inside the detail area")
+	check(int(st["visible_detail"]) > 0, "detail tiles drawn")
+	check(int(st["detail_missing"]) > 0, "missing detail tile fell back")
+	check(absf(streamer.get_height_at(Vector3.ZERO) - 500.0) < 0.05, "ground under the camera from detail (%f)"
+			% streamer.get_height_at(Vector3.ZERO))
+	check(absf(streamer.get_height_at(probe) - 400.0) < 0.05, "missing detail tile uses the base ground (%f)"
+			% streamer.get_height_at(probe))
+	check(int(st["colliders"]) > 0, "collision near the camera")
+	# Imagery: z16-z19 tiles share their z15 imagery tile, each showing its own part of it.
+	check(int(st["imagery_tiles"]) <= 25 and int(st["imagery_applied"]) >= int(st["visible"]) - int(by_zoom.get(14, 0)),
+			"imagery shared from z15 (%d tiles, applied %d)" % [st["imagery_tiles"], st["imagery_applied"]])
+	var z19 := Geo.make_key(19, Geo.merc_to_tile_x(frame.local_to_merc_x(Vector3.ZERO), 19),
+			Geo.merc_to_tile_y(frame.local_to_merc_y(Vector3.ZERO), 19))
+	var entry: TerrainStreamer.TileEntry = streamer._entries.get(z19)
+	var rect: Vector4 = entry.material.get_shader_parameter("uv_rect") if entry != null and entry.material != null else Vector4.ZERO
+	check(is_equal_approx(rect.z, 1.0 / 16.0) and rect.x >= 0.0 and rect.x < 1.0, "z19 tile shows 1/16 of its z15 imagery (%s)" % str(rect))
+	var space := root.get_world_3d().direct_space_state
+	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(3, 2000, 4), Vector3(3, -2000, 4)))
+	check(not hit.is_empty() and absf((hit["position"] as Vector3).y - 500.0) < 0.05, "ray hits the detail ground")
+	hit = space.intersect_ray(PhysicsRayQueryParameters3D.create(probe + Vector3(0, 2000, 0), probe - Vector3(0, 2000, 0)))
+	check(not hit.is_empty() and absf((hit["position"] as Vector3).y - 400.0) < 0.05, "ray hits the fallback ground")
+	# A ball dropped from 10 m comes to rest on the ground.
+	var ball := RigidBody3D.new()
+	var bs := CollisionShape3D.new()
+	var sphere := SphereShape3D.new()
+	sphere.radius = 0.5
+	bs.shape = sphere
+	ball.add_child(bs)
+	root.add_child(ball)
+	ball.global_position = Vector3(-5.0, 510.0, 6.0)
+	for i in 240:
+		await physics_frame
+	check(absf(ball.global_position.y - 500.5) < 0.1, "dropped ball rests on the terrain (y %.3f)" % ball.global_position.y)
+	# Climbing drops the fine tiles and their collision (the coarse tiles
+	# still under the camera keep theirs).
+	var colliders_low: int = streamer.stats["colliders"]
+	cam.position = Vector3(0.0, 9000.0, 0.0)
+	for i in 30:
+		await process_frame
+	var colliders_high: int = streamer.stats["colliders"]
+	check(colliders_high < colliders_low, "collision follows the drawn tiles (%d -> %d)" % [colliders_low, colliders_high])
+	ball.queue_free()
+	streamer.queue_free()
+	cam.queue_free()
+	await process_frame
+	_remove_tree(dir)
+
+
+func _write_tile(root_dir: String, key: int, bytes: PackedByteArray) -> void:
+	var path := Geo.format_url(root_dir + "/{z}/{x}/{y}.png", key)
+	DirAccess.make_dir_recursive_absolute(path.get_base_dir())
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_buffer(bytes)
+	f.close()
+
+
+func _remove_tree(dir_path: String) -> void:
+	var d := DirAccess.open(dir_path)
+	if d == null:
+		return
+	for f in d.get_files():
+		DirAccess.remove_absolute(dir_path + "/" + f)
+	for sub in d.get_directories():
+		_remove_tree(dir_path + "/" + sub)
+	DirAccess.remove_absolute(dir_path)

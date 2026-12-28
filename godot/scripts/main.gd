@@ -93,7 +93,7 @@ func _ready() -> void:
 	if config.swarm_enabled:
 		_start_swarm()
 	print("Godot Terrain Starter: %s (%.5f, %.5f), zoom %d-%d, offline=%s, imagery=%s" % [config.location_name,
-			config.center_lat, config.center_lon, config.root_zoom, config.max_zoom, config.offline,
+			config.center_lat, config.center_lon, config.root_zoom, config.deepest_zoom(), config.offline,
 			not config.imagery_url.is_empty()])
 
 
@@ -313,10 +313,13 @@ func _log_sample() -> void:
 		"meshes_built": built,
 		"build_ms_avg": snappedf(s["build_ms_total"] / maxi(built, 1), 0.01),
 		"evicted": s["evicted"],
+		"visible_detail": s["visible_detail"],
+		"colliders": s["colliders"],
 	}
 	_bench_log.append(sample)
-	print("[bench] t=%5.1fs cam=%s agl=%s visible=%d %s loaded=%d building=%d waiting=%d queued=%d inflight=%d dl=%d cache=%d fail=%d MB=%.2f mesh_ms_avg=%.1f" % [
+	print("[bench] t=%5.1fs cam=%s agl=%s visible=%d %s detail=%d colliders=%d loaded=%d building=%d waiting=%d queued=%d inflight=%d dl=%d cache=%d fail=%d MB=%.2f mesh_ms_avg=%.1f" % [
 		sample["t"], str(sample["cam"]), str(sample["agl"]), sample["visible"], str(sample["visible_by_zoom"]),
+		sample["visible_detail"], sample["colliders"],
 		sample["loaded"], sample["building"], sample["waiting"], sample["queued"], sample["inflight"],
 		sample["downloaded"], sample["cache_hits"], sample["net_failures"], sample["mb"], sample["build_ms_avg"]])
 
@@ -344,6 +347,10 @@ func _finish_benchmark() -> void:
 		"imagery_applied": s["imagery_applied"],
 		"imagery_failed": s["imagery_failed"],
 		"evicted": s["evicted"],
+		"detail_local_reads": f["local_reads"],
+		"detail_missing": s["detail_missing"],
+		"max_visible_detail": _bench_log.reduce(func(m: int, x: Dictionary) -> int: return maxi(m, x["visible_detail"]), 0),
+		"max_colliders": _bench_log.reduce(func(m: int, x: Dictionary) -> int: return maxi(m, x["colliders"]), 0),
 		"max_visible": _bench_log.reduce(func(m: int, x: Dictionary) -> int: return maxi(m, x["visible"]), 0),
 		"offline": config.offline,
 		"samples": _bench_log,

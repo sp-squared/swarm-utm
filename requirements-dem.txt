@@ -1,0 +1,4 @@
+# Optional: build 1 m elevation tiles for the Godot viewer (scripts/build_dem_tiles.py, docs/godot.md).
+rasterio>=1.4
+pyproj>=3.6
+pillow>=10.0

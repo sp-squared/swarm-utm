@@ -46,17 +46,22 @@ static func decode_image(bytes: PackedByteArray) -> Image:
 ## y is elevation in meters times `exaggeration`. Returns a Dictionary with
 ## mesh arrays (vertices, normals, uvs, indices), the height grid used for
 ## ground queries (heights, n), and h_min / h_max in real meters.
+##
+## u0, v0, span select a square part of the image (u east, v south, as
+## fractions of its width): a z19 tile built from its z17 ancestor uses a
+## quarter of a quarter of it. The default is the whole image.
 static func build_from_image(img: Image, encoding: int, segments: int, ground_size: float,
-		exaggeration: float) -> Dictionary:
+		exaggeration: float, u0: float = 0.0, v0: float = 0.0, span: float = 1.0) -> Dictionary:
 	if img.get_format() != Image.FORMAT_RGB8 and img.get_format() != Image.FORMAT_RGBA8:
 		img.convert(Image.FORMAT_RGB8)
 	var bpp := 3 if img.get_format() == Image.FORMAT_RGB8 else 4
 	return build_from_bytes(img.get_data(), img.get_width(), img.get_height(), bpp, encoding,
-			segments, ground_size, exaggeration)
+			segments, ground_size, exaggeration, u0, v0, span)
 
 
 static func build_from_bytes(data: PackedByteArray, w: int, h: int, bpp: int, encoding: int,
-		segments: int, ground_size: float, exaggeration: float) -> Dictionary:
+		segments: int, ground_size: float, exaggeration: float, u0: float = 0.0, v0: float = 0.0,
+		span: float = 1.0) -> Dictionary:
 	var n := segments + 1
 	var heights := PackedFloat32Array()
 	heights.resize(n * n)
@@ -66,12 +71,12 @@ static func build_from_bytes(data: PackedByteArray, w: int, h: int, bpp: int, en
 	# Sample the image at each grid vertex with bilinear filtering. Pixel
 	# centers sit at (p + 0.5) / size, so edges clamp to the outer pixels.
 	for j in n:
-		var py := clampf(float(j) / segments * h - 0.5, 0.0, h - 1.0)
+		var py := clampf((v0 + float(j) / segments * span) * h - 0.5, 0.0, h - 1.0)
 		var y0 := int(py)
 		var y1 := mini(y0 + 1, h - 1)
 		var fy := py - y0
 		for i in n:
-			var px := clampf(float(i) / segments * w - 0.5, 0.0, w - 1.0)
+			var px := clampf((u0 + float(i) / segments * span) * w - 0.5, 0.0, w - 1.0)
 			var x0 := int(px)
 			var x1 := mini(x0 + 1, w - 1)
 			var fx := px - x0

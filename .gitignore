@@ -46,3 +46,6 @@ venv/
 # Lean build products
 proofs/.lake/
 runtime/build/
+
+# Godot viewer: generated 1 m elevation tiles (scripts/build_dem_tiles.py)
+godot/dem_tiles/

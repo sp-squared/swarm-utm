@@ -98,3 +98,20 @@ static func is_ancestor_or_self(ancestor: int, key: int) -> bool:
 ## Fills {z}, {x}, {y} in a URL template.
 static func format_url(template: String, key: int) -> String:
 	return template.replace("{z}", str(key_z(key))).replace("{x}", str(key_x(key))).replace("{y}", str(key_y(key)))
+
+
+## The ancestor of `key` at zoom `src_z` (or `key` itself when src_z >= its zoom)
+## and where `key` sits inside it: [src_key, u0, v0, span], with u east and
+## v south in [0, 1]. Lets a deep tile be cut out of a coarser source tile
+## ("overzoom"), for elevation and imagery alike.
+static func ancestor_window(key: int, src_z: int) -> Array:
+	var z := key_z(key)
+	if src_z >= z:
+		return [key, 0.0, 0.0, 1.0]
+	var shift := z - maxi(src_z, 0)
+	var sx := key_x(key) >> shift
+	var sy := key_y(key) >> shift
+	var span := 1.0 / float(1 << shift)
+	var u0 := float(key_x(key) - (sx << shift)) * span
+	var v0 := float(key_y(key) - (sy << shift)) * span
+	return [make_key(z - shift, sx, sy), u0, v0, span]

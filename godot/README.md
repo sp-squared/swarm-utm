@@ -55,7 +55,10 @@ The most useful settings:
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `center_lat`, `center_lon` | 34.0556, -117.1825 | Scene origin (downtown Redlands) |
-| `max_zoom` | 15 | Finest elevation level (z15 is about 1 km per tile here) |
+| `max_zoom` | 15 | Finest elevation level outside the detail area (z15 is about 1 km per tile here) |
+| `[detail] url` | `res://dem_tiles/{z}/{x}/{y}.png` | 1 m tiles from `scripts/build_dem_tiles.py`; off when the folder is missing |
+| `[detail] mesh_max_zoom` | 19 | Finest mesh inside the detail area (about 1 m between vertices) |
+| `[collision] enabled`, `radius_m` | true, 600 | Height-map collision on the drawn ground near the camera |
 | `lod_factor` | 2.0 | Higher = more detail and more tiles |
 | `mesh_segments` | 64 | Grid cells per tile edge |
 | `view_radius_m` | 40000 | How far around the camera to load |
@@ -70,6 +73,8 @@ Command-line overrides (put them after `--`):
 
 ```
 godot --path . -- --lat=34.0556 --lon=-117.1825 --max-zoom=14 --lod-factor=2.5 --no-imagery --debug-lod --offline
+godot --path . -- --no-detail --no-collision          # AWS tiles only, no collision
+godot --path . -- --detail-url=C:/tiles/{z}/{x}/{y}.png
 ```
 
 `--offline` uses only tiles already in the cache. `--elevation-url=` and
@@ -142,7 +147,8 @@ tests/run_tests.gd          Offline unit tests
 ## Tests and benchmark
 
 ```
-# Offline unit tests (tile math, decoding, meshes, LOD selection, cache, config, swarm frames)
+# Offline unit tests (tile math, decoding, meshes, LOD selection, cache, config, swarm frames,
+# 1 m detail with fallback, shared imagery, collision)
 godot --headless --path . --import
 godot --headless --path . -s res://tests/run_tests.gd
 
@@ -179,14 +185,17 @@ community tile servers).
 
 ## Known limits
 
-- Elevation stops at z15 (about 16 m between vertices at 64 segments).
-  For street-level detail, see "Next steps" below.
+- Outside the 1 m detail area elevation stops at z15 (about 16 m between
+  vertices at 64 segments). The 1 m DEM is bare earth: buildings and trees
+  are removed, so they come from the twin's OSM footprints.
 - One local scale (cos of the center latitude) for the whole scene: exact
   at the center, under 0.5% off across 40 km. Fine for a city; not for a
   state.
-- Imagery uses the same tile as the elevation, so near the ground it is
-  about 4 m per pixel. Imagery at deeper zoom than the terrain is not used yet.
-- No collision shapes yet (ground height queries only).
+- Imagery stops at z16 (about 2 m per pixel); finer tiles reuse part of
+  their z16 imagery tile.
+- Collision covers the drawn level of detail, so far from the camera it is
+  as coarse as the mesh. Drones in the twin feed don't collide: their
+  positions come from the sim.
 - The disk cache has no size limit.
 - Desktop only so far. Web export would need a CORS-friendly tile host.
 
@@ -220,12 +229,11 @@ they were not tried as part of this starter.
 
 ## Next steps for Digital Twin 2.0
 
-1. **Local high-resolution terrain**: preprocess USGS 3DEP 1 m DEMs for
-   Redlands into your own Terrarium PNG tiles (z16 to z18) with GDAL, serve
-   them from a local folder or static host, and point `elevation_url` at it.
-   The streamer needs no changes.
+1. **Local high-resolution terrain**: done. `python scripts/build_dem_tiles.py`
+   (repo root) writes 1 m 3DEP tiles for Redlands to `dem_tiles/`, and the
+   viewer uses them automatically (see `docs/godot.md`).
 2. **Bring in Digital Twin 1.0 content**: place buildings, roads and points
    of interest with `GeoFrame.lonlat_to_local()` and
    `TerrainStreamer.get_height_at()` to sit them on the ground.
-3. **Collision and interaction**: add a `HeightMapShape3D` per loaded
-   tile near the camera, so characters and vehicles can drive and walk.
+3. **Collision and interaction**: done for the ground (`[collision]`); add
+   CharacterBody3D or VehicleBody3D on top.

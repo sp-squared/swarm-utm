@@ -27,6 +27,8 @@ var elevation_url := "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z
 var elevation_encoding := "terrarium"
 var imagery_url := "https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}"
 var imagery_max_zoom := 16
+## Deepest zoom the elevation_url source has. Finer tiles are cut out of it.
+var elevation_max_zoom := 15
 var user_agent := "GodotTerrainStarter/0.1 (+Godot 4; open-data terrain demo)"
 
 var cache_enabled := true
@@ -34,6 +36,27 @@ var cache_dir := "user://tile_cache"
 
 var https_proxy := ""
 var use_env_proxy := true
+
+## Optional detail elevation (e.g. 1 m 3DEP tiles from scripts/build_dem_tiles.py)
+## used inside its bounds from detail_min_zoom down, with elevation_url
+## everywhere else and wherever a detail tile is missing.
+var detail_url := ""
+var detail_min_zoom := 16
+var detail_max_zoom := 17
+## Deepest mesh zoom inside the detail bounds (finer tiles are cut out of
+## detail_max_zoom ones). z19 is about 1 m between vertices at 64 segments.
+var detail_mesh_max_zoom := 19
+## "west,south,east,north" in degrees. Empty: read from tiles.json beside a
+## local detail_url.
+var detail_bounds := ""
+## Parsed detail bounds in Mercator meters [w, s, e, n], empty when off.
+var detail_merc := PackedFloat64Array()
+
+## Height-map collision for the ground near the camera.
+var collision_enabled := true
+var collision_radius_m := 600.0
+## Physics layer bits of the terrain bodies.
+var collision_layer := 1
 
 ## Only use tiles already in the disk cache (no network).
 var offline := false
@@ -48,7 +71,11 @@ const _FIELDS := {
 	"streaming": ["root_zoom", "max_zoom", "view_radius_m", "lod_factor", "mesh_segments", "max_concurrent_requests",
 		"max_loaded_tiles", "unload_after_s", "meshes_per_frame", "update_interval_s"],
 	"terrain": ["vertical_exaggeration", "debug_lod_colors"],
-	"sources": ["elevation_url", "elevation_encoding", "imagery_url", "imagery_max_zoom", "user_agent"],
+	"sources": ["elevation_url", "elevation_encoding", "elevation_max_zoom", "imagery_url", "imagery_max_zoom",
+		"user_agent"],
+	"detail": ["detail_url:url", "detail_min_zoom:min_zoom", "detail_max_zoom:max_zoom",
+		"detail_mesh_max_zoom:mesh_max_zoom", "detail_bounds:bounds"],
+	"collision": ["collision_enabled:enabled", "collision_radius_m:radius_m", "collision_layer:layer"],
 	"cache": ["cache_enabled:enabled", "cache_dir:dir"],
 	"network": ["https_proxy", "use_env_proxy"],
 	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m"],
@@ -77,10 +104,17 @@ static func load_from(path: String) -> TerrainConfig:
 
 ## Overrides from user arguments, for example: --lat=34.05 --lon=-117.18 --max-zoom=14 --offline --no-imagery
 ## --imagery-url=... --elevation-url=... --cache-dir=... --lod-factor=... --debug-lod
-## --swarm[=ws://host:port] --drone-span=6
+## --swarm[=ws://host:port] --drone-span=6 --no-detail --detail-url=... --no-collision
 func apply_cmdline(args: PackedStringArray) -> void:
 	for arg in args:
-		if arg == "--offline":
+		if arg == "--no-detail":
+			detail_url = ""
+		elif arg.begins_with("--detail-url="):
+			detail_url = arg.trim_prefix("--detail-url=")
+			detail_bounds = ""
+		elif arg == "--no-collision":
+			collision_enabled = false
+		elif arg == "--offline":
 			offline = true
 		elif arg == "--no-imagery":
 			imagery_url = ""
@@ -128,6 +162,12 @@ func _validate() -> void:
 	center_lon = wrapf(center_lon, -180.0, 180.0)
 	root_zoom = clampi(root_zoom, 0, 20)
 	max_zoom = clampi(max_zoom, root_zoom, 22)
+	elevation_max_zoom = clampi(elevation_max_zoom, 0, 22)
+	detail_min_zoom = clampi(detail_min_zoom, root_zoom, 22)
+	detail_max_zoom = clampi(detail_max_zoom, detail_min_zoom, 22)
+	detail_mesh_max_zoom = clampi(detail_mesh_max_zoom, detail_max_zoom, 22)
+	collision_radius_m = maxf(collision_radius_m, 0.0)
+	_resolve_detail()
 	mesh_segments = clampi(mesh_segments, 2, 255)
 	max_concurrent_requests = clampi(max_concurrent_requests, 1, 32)
 	meshes_per_frame = maxi(meshes_per_frame, 1)
@@ -154,3 +194,95 @@ func resolve_proxy() -> Array:
 		host = spec.get_slice(":", 0)
 		port = spec.get_slice(":", 1).to_int()
 	return [host, port]
+
+
+## True for templates read from disk instead of HTTP(S).
+static func is_local_url(url: String) -> bool:
+	return url.begins_with("res://") or url.begins_with("user://") or url.begins_with("/") \
+			or (url.length() > 2 and url[1] == ":" and (url[2] == "/" or url[2] == "\\"))
+
+
+func has_detail() -> bool:
+	return not detail_url.is_empty() and detail_merc.size() == 4
+
+
+## Parses detail_bounds, or reads bounds and zooms from tiles.json next to a
+## local detail_url (written by scripts/build_dem_tiles.py). Leaves the detail
+## source off when neither gives bounds.
+func _resolve_detail() -> void:
+	detail_merc = PackedFloat64Array()
+	if detail_url.is_empty():
+		return
+	var bounds := detail_bounds.strip_edges()
+	if bounds.is_empty() and is_local_url(detail_url):
+		var meta := read_tiles_json(detail_url)
+		if meta.has("bounds"):
+			var b: Array = meta["bounds"]
+			bounds = ",".join(b.map(func(v: Variant) -> String: return str(v)))
+			detail_min_zoom = maxi(int(meta.get("minzoom", detail_min_zoom)), root_zoom)
+			detail_max_zoom = maxi(int(meta.get("maxzoom", detail_max_zoom)), detail_min_zoom)
+			detail_mesh_max_zoom = maxi(detail_mesh_max_zoom, detail_max_zoom)
+	var parts := bounds.split(",", false)
+	if parts.size() != 4:
+		if not bounds.is_empty():
+			push_warning("TerrainConfig: detail bounds \"%s\" are not west,south,east,north" % bounds)
+		return
+	var w := parts[0].to_float()
+	var s := parts[1].to_float()
+	var e := parts[2].to_float()
+	var n := parts[3].to_float()
+	if not (w < e and s < n):
+		push_warning("TerrainConfig: bad detail bounds %s" % bounds)
+		return
+	detail_merc = PackedFloat64Array([Geo.lon_to_merc_x(w), Geo.lat_to_merc_y(s), Geo.lon_to_merc_x(e),
+			Geo.lat_to_merc_y(n)])
+
+
+## tiles.json in the folder above "{z}" of a local tile template, or {}.
+static func read_tiles_json(template: String) -> Dictionary:
+	var root := template.get_slice("{z}", 0).trim_suffix("/")
+	var path := root + "/tiles.json"
+	if not FileAccess.file_exists(path):
+		return {}
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(path))
+	return parsed if parsed is Dictionary else {}
+
+
+## True when the tile overlaps the detail bounds (more than touching an edge).
+func tile_in_detail(key: int) -> bool:
+	if detail_merc.size() != 4:
+		return false
+	var z := Geo.key_z(key)
+	var w := Geo.tile_west(z, Geo.key_x(key))
+	var n := Geo.tile_north(z, Geo.key_y(key))
+	var size := Geo.tile_size_merc(z)
+	var eps := size * 1e-4 # rounding in tiles.json bounds must not pull in neighbours
+	return w + size > detail_merc[0] + eps and w < detail_merc[2] - eps \
+			and n > detail_merc[1] + eps and n - size < detail_merc[3] - eps
+
+
+## Deepest mesh zoom for this tile's area.
+func max_zoom_for(key: int) -> int:
+	if has_detail() and tile_in_detail(key):
+		return maxi(max_zoom, detail_mesh_max_zoom)
+	return max_zoom
+
+
+## Deepest mesh zoom anywhere.
+func deepest_zoom() -> int:
+	return maxi(max_zoom, detail_mesh_max_zoom) if has_detail() else max_zoom
+
+
+## Where a tile's elevation comes from: {layer, src_key, u0, v0, span}.
+## Detail inside its bounds from detail_min_zoom down (unless use_base, set
+## after a detail tile turned out missing), elevation_url otherwise. Tiles
+## deeper than their source are cut out of the source's deepest tile.
+func elevation_source(key: int, use_base: bool = false) -> Dictionary:
+	var z := Geo.key_z(key)
+	var layer := TerrainStreamer.LAYER_ELEVATION
+	var src_z := mini(z, elevation_max_zoom)
+	if not use_base and has_detail() and z >= detail_min_zoom and tile_in_detail(key):
+		layer = TerrainStreamer.LAYER_DETAIL
+		src_z = mini(z, detail_max_zoom)
+	var win := Geo.ancestor_window(key, src_z)
+	return {"layer": layer, "src_key": win[0], "u0": win[1], "v0": win[2], "span": win[3]}
