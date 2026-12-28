@@ -2,7 +2,8 @@
 
 A Godot 4 project that streams real elevation tiles around a latitude/longitude
 and draws the swarm-utm twin on them: drones, trails, hubs and pads, no-fly
-volumes, world bounds and the intent boxes in force. It reads the same
+volumes, world bounds, the intent boxes in force, OSM buildings, the twin's
+predictions and the GIS layers. It reads the same
 WebSocket feed as the CesiumJS viewer, so it works with replays
 (`scripts/cesium_view.py`) and live runs (`run_twin.py --cesium`). How to run it
 with the twin is in [`docs/godot.md`](../docs/godot.md); this file covers the
@@ -132,7 +133,8 @@ scripts/tile_mesh_builder.gd Height decoding and mesh building
 scripts/geo.gd, geo_frame.gd Web Mercator math and the local frame
 scripts/fly_camera.gd, hud.gd
 scripts/swarm/swarm_link.gd WebSocket client for the twin feed (swarm_sim/cesium/protocol.py)
-scripts/swarm/swarm_view.gd Drones, trails, hubs, no-fly volumes, bounds, intent boxes, replay keys
+scripts/swarm/swarm_view.gd Drones, trails, predictions, hubs, no-fly volumes, bounds, intent boxes, replay keys
+scripts/swarm/swarm_layers.gd OSM buildings and the GIS layers
 shaders/terrain.gdshader
 tests/run_tests.gd          Offline unit tests
 ```

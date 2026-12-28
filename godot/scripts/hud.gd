@@ -6,6 +6,7 @@ var camera: FlyCamera
 var config: TerrainConfig
 var swarm: SwarmView
 var swarm_link: SwarmLink
+var swarm_layers: SwarmLayers
 
 var _label: Label
 var _attribution: Label
@@ -55,8 +56,11 @@ func _process(delta: float) -> void:
 				swarm_link.state_text(), swarm_link.url, swarm.sim_t, "playing" if swarm.playing else "paused",
 				str(snappedf(swarm.speed, 0.01)), swarm.drone_count(), swarm.nonconforming_count(), swarm.box_count(),
 				swarm.following_text()],
-			"P play/pause   R restart   , . seek 30 s   [ ] speed   F follow drone   B boxes   T trails   L labels",
+			"P play/pause   R restart   , . seek 30 s   [ ] speed   F follow drone   B boxes   T trails   L labels   N predictions (%d)   O buildings (%d)" % [
+				swarm.predicted_count, swarm_layers.building_count() if swarm_layers != null else 0],
 		])
+		if swarm_layers != null:
+			lines.append_array(PackedStringArray(swarm_layers.legend))
 		lines.append_array(PackedStringArray(swarm.recent_events))
 		_label.text += "\n" + "\n".join(lines)
 	var parts := ["Terrain: AWS Terrain Tiles. 3DEP, GMTED2010 and SRTM data courtesy of the U.S. Geological Survey (full list in ATTRIBUTION.md)"]

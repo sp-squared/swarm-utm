@@ -9,7 +9,8 @@ extends Node3D
 ## under it plus its z, so its height above ground is kept on slopes.
 ##
 ## Keys: P play/pause, R restart, comma/period seek -/+30 s, [ / ] speed,
-## F follow the next drone (Esc stops), B intent boxes, T trails, L labels.
+## F follow the next drone (Esc stops), B intent boxes, T trails, L labels,
+## N predictions (the twin's +10 / 30 / 60 s positions, when the run has them).
 
 const COLOR_OK := Color(0.2, 0.85, 0.35)
 const COLOR_BAD := Color(0.95, 0.2, 0.2)
@@ -36,12 +37,17 @@ var recent_events: Array[String] = []
 var show_boxes := true
 var show_trails := true
 var show_labels := true
+var show_predictions := true
+## Drones with a prediction in the newest frame.
+var predicted_count := 0
 
 var _drones := {} ## id -> Drone
 var _hub_root: Node3D
 var _boxes: MultiMeshInstance3D
 var _trail_mesh: ImmediateMesh
 var _trail_node: MeshInstance3D
+var _pred_mesh: ImmediateMesh
+var _pred_node: MeshInstance3D
 var _trail_timer := 0.0
 var _origin_ground := NAN
 var _follow_index := -1
@@ -67,6 +73,7 @@ class Drone:
 	var ok := true
 	var trail := PackedVector3Array()
 	var seen_t := 0.0
+	var pred := PackedVector3Array() ## Predicted Godot positions, nearest horizon first.
 
 
 func setup(p_link: SwarmLink, p_streamer: TerrainStreamer, p_camera: FlyCamera, p_span: float) -> void:
@@ -107,6 +114,16 @@ func setup(p_link: SwarmLink, p_streamer: TerrainStreamer, p_camera: FlyCamera, 
 	trail_mat.vertex_color_use_as_albedo = true
 	_trail_node.material_override = trail_mat
 	add_child(_trail_node)
+	_pred_mesh = ImmediateMesh.new()
+	_pred_node = MeshInstance3D.new()
+	_pred_node.name = "Predictions"
+	_pred_node.mesh = _pred_mesh
+	var pred_mat := StandardMaterial3D.new()
+	pred_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	pred_mat.vertex_color_use_as_albedo = true
+	pred_mat.no_depth_test = true
+	_pred_node.material_override = pred_mat
+	add_child(_pred_node)
 
 
 # ---------------------------------------------------------------- frames
@@ -209,9 +226,30 @@ func _on_frame(msg: Dictionary) -> void:
 			(_drones[id] as Drone).node.visible = false
 		else:
 			(_drones[id] as Drone).node.visible = true
+	_read_predictions(msg)
 	for e: Dictionary in msg.get("ev", []):
 		_push_event("t=%.0f s  %s%s" % [float(e.get("t", 0.0)), "! " if bool(e.get("warn", false)) else "",
 				str(e.get("text", e.get("kind", "")))])
+
+
+## frame.pred = {"10": {"<vid>": [x, y, z]}, "30": {...}, "60": {...}} (sim frame).
+func _read_predictions(msg: Dictionary) -> void:
+	var pred: Variant = msg.get("pred")
+	if not (pred is Dictionary):
+		return # Predictions come every few seconds; keep the last ones until then.
+	var horizons: Array = (pred as Dictionary).keys()
+	horizons.sort_custom(func(a: Variant, b: Variant) -> bool: return float(a) < float(b))
+	predicted_count = 0
+	for id: int in _drones:
+		var d: Drone = _drones[id]
+		d.pred = PackedVector3Array()
+		for h: Variant in horizons:
+			var per: Dictionary = pred[h]
+			var p: Variant = per.get(str(id))
+			if p is Array and (p as Array).size() == 3:
+				d.pred.append(sim_to_local(float(p[0]), float(p[1]), float(p[2])))
+		if not d.pred.is_empty():
+			predicted_count += 1
 
 
 func _on_boxes(msg: Dictionary) -> void:
@@ -272,6 +310,7 @@ func _process(delta: float) -> void:
 	if _trail_timer <= 0.0:
 		_trail_timer = TRAIL_STEP_S
 		_update_trails()
+	_update_predictions()
 	_update_follow()
 
 
@@ -302,6 +341,41 @@ func _update_trails() -> void:
 			_trail_mesh.surface_add_vertex(d.trail[i])
 	if any:
 		_trail_mesh.surface_end()
+
+
+## A line from each drone through its predicted positions, with a small
+## cross at each horizon, fading with time ahead.
+func _update_predictions() -> void:
+	_pred_mesh.clear_surfaces()
+	_pred_node.visible = show_predictions
+	if not show_predictions:
+		return
+	var any := false
+	var col := Color(0.4, 0.9, 1.0)
+	for id: int in _drones:
+		var d: Drone = _drones[id]
+		if d.pred.is_empty() or not d.node.visible:
+			continue
+		if not any:
+			_pred_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
+			any = true
+		var prev := d.node.position
+		for i in d.pred.size():
+			var a := 1.0 - 0.25 * i
+			var p := d.pred[i]
+			_pred_mesh.surface_set_color(Color(col, a))
+			_pred_mesh.surface_add_vertex(prev)
+			_pred_mesh.surface_set_color(Color(col, a))
+			_pred_mesh.surface_add_vertex(p)
+			var s := 2.0 + drone_span * 0.3
+			for axis: Vector3 in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
+				_pred_mesh.surface_set_color(Color(col, a))
+				_pred_mesh.surface_add_vertex(p - axis * s)
+				_pred_mesh.surface_set_color(Color(col, a))
+				_pred_mesh.surface_add_vertex(p + axis * s)
+			prev = p
+	if any:
+		_pred_mesh.surface_end()
 
 
 func _update_follow() -> void:
@@ -361,6 +435,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			show_trails = not show_trails
 		KEY_L:
 			show_labels = not show_labels
+		KEY_N:
+			show_predictions = not show_predictions
 		KEY_F:
 			_follow_index += 1
 			if _follow_index >= _drones.size():

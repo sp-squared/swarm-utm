@@ -4,8 +4,8 @@ extends Node
 ## the same stream the CesiumJS page reads, from `scripts/cesium_view.py`
 ## (replay) or `run_twin.py --cesium` (live).
 ##
-## Server -> client: hello (once), frame (every tick), boxes (about 1 Hz),
-## clock (replay only), layers (optional). Client -> server (replay only):
+## Server -> client: hello (once), buildings (once, after hello), frame (every
+## tick), boxes (about 1 Hz), clock (replay only), layers (GIS, with --gis). Client -> server (replay only):
 ## {"cmd": "play" | "pause" | "seek" | "speed" | "restart", "t": s, "speed": x}.
 
 signal connected
@@ -15,6 +15,7 @@ signal frame_received(msg: Dictionary)
 signal boxes_received(msg: Dictionary)
 signal clock_received(msg: Dictionary)
 signal layers_received(msg: Dictionary)
+signal buildings_received(msg: Dictionary)
 
 var url := "ws://127.0.0.1:8765"
 ## Seconds between reconnect attempts (0 = never reconnect).
@@ -22,6 +23,8 @@ var reconnect_s := 2.0
 
 var stats := {"messages": 0, "frames": 0, "boxes": 0, "bad": 0, "connects": 0}
 var hello: Dictionary = {}
+var buildings: Dictionary = {}
+var layers: Array[Dictionary] = []
 
 var _ws := WebSocketPeer.new()
 var _state := WebSocketPeer.STATE_CLOSED
@@ -89,6 +92,8 @@ func _process(delta: float) -> void:
 			match str(d.get("type", "")):
 				"hello":
 					hello = d
+					buildings = {}
+					layers.clear()
 					hello_received.emit(d)
 				"frame":
 					stats["frames"] += 1
@@ -102,7 +107,11 @@ func _process(delta: float) -> void:
 				"clock":
 					clock_received.emit(d)
 				"layers":
+					layers.append(d)
 					layers_received.emit(d)
+				"buildings":
+					buildings = d
+					buildings_received.emit(d)
 				_:
 					stats["bad"] += 1
 		if not newest_frame.is_empty():

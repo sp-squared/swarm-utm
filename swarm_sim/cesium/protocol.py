@@ -3,6 +3,8 @@ z up above the ground at the world origin, metres); the page places them with an
 origin, so no projection happens here.
 
 hello  once per connection: world name, origin lat/lon, hubs, no-fly volumes, time span, mode
+buildings  once, right after hello: the sim's OSM footprints with base and top heights (the Godot viewer draws
+       them; the page ignores the message and uses Cesium OSM Buildings)
 frame  every tick: t and per vehicle {id, p, v, yaw, ok, lean?}; optionally predictions; events since the last frame
 boxes  about once a second: the intent boxes in force (lo corner, size, certified, phase)
 """
@@ -17,6 +19,7 @@ from ..osm import Airspace
 from ..viz.scene import Frame, IntentView
 
 MAX_BOXES = 400
+MAX_BUILDINGS = 20000
 MIN_YAW_SPEED_MS = 0.5
 
 
@@ -33,6 +36,14 @@ def hello(air: Airspace, span: tuple[float, float], mode: str, fps: float) -> di
         "no_fly": [{"id": n.osm_id, "polygon": [list(p) for p in n.polygon[:-1]], "floor": n.floor,
                     "ceiling": min(n.ceiling, air.ceiling_m), "reason": n.reason} for n in air.no_fly],
     }
+
+
+def buildings_msg(air: Airspace) -> dict:
+    """Footprints in the local frame (open rings, x east / y north, m) with base and top above the ground, as the
+    sim's clearance checks use them. `src` says where the height came from (tag, levels or a per-type default)."""
+    return {"type": "buildings",
+            "b": [{"id": b.osm_id, "ring": [_r(p, 1) for p in b.polygon[:-1]], "base": round(float(b.min_height), 1),
+                   "top": round(float(b.height), 1), "src": b.height_source} for b in air.buildings[:MAX_BUILDINGS]]}
 
 
 def yaw_of(vel) -> float | None:

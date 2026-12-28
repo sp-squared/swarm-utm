@@ -21,6 +21,7 @@ func _initialize() -> void:
 	_test_cache_round_trip()
 	_test_config()
 	_test_swarm_frames()
+	_test_swarm_layers()
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
 
@@ -224,3 +225,25 @@ func _test_swarm_frames() -> void:
 	var cfg := TerrainConfig.new()
 	cfg.apply_cmdline(PackedStringArray(["--swarm=ws://10.0.0.5:9000", "--drone-span=0.75"]))
 	check(cfg.swarm_enabled and cfg.swarm_url == "ws://10.0.0.5:9000" and cfg.drone_span_m == 0.75, "swarm options")
+
+
+func _test_swarm_layers() -> void:
+	# The page's ramp: hsl(0, 0.9, 0.5) is red, and the light end is lighter than the dark end.
+	var red := SwarmLayers.hsl(0.0, 1.0, 0.5)
+	check(red.is_equal_approx(Color(1, 0, 0)), "hsl red (%s)" % str(red))
+	check(SwarmLayers.seq_color(0.74, 0.0, 10.0, 1.0).get_luminance() > SwarmLayers.seq_color(0.74, 10.0, 10.0, 1.0).get_luminance(),
+			"ramp gets darker with the value")
+	# A 10 x 20 m footprint from 0 to 12 m: 4 walls (6 vertices each) and a 2-triangle roof.
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	check(SwarmLayers.add_prism(st, [[0, 0], [10, 0], [10, 20], [0, 20]], 0.0, 12.0, Color.GRAY), "prism built")
+	var arrays := st.commit_to_arrays()
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	check(verts.size() == 4 * 6 + 6, "prism vertex count (%d)" % verts.size())
+	var top := -INF
+	var min_z := INF
+	for v in verts:
+		top = maxf(top, v.y)
+		min_z = minf(min_z, v.z)
+	check(top == 12.0 and min_z == -20.0, "prism height and north is -Z")
+	check(not SwarmLayers.add_prism(st, [[0, 0], [1, 1]], 0.0, 1.0, Color.GRAY), "degenerate footprint skipped")

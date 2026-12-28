@@ -5,7 +5,8 @@ extends Node3D
 ##   godot --path . -- --screenshot=/tmp/shot.png [--camera=x,y,z] [--look=x,y,z]
 ##   godot --path . -- --swarm[=ws://127.0.0.1:8765]       (swarm-utm twin on the terrain)
 ##   godot --headless --path . -- --swarm --swarm-test=20   (connect, exercise, report, quit)
-##   --swarm-seek=T starts a replay at sim time T; --swarm-follow=ID chases a drone
+##   --swarm-seek=T starts a replay at sim time T; --swarm-follow=ID chases a drone;
+##   --swarm-gis=hot,exposure,los,corridor,rings switches GIS layers on at start
 
 @onready var streamer: TerrainStreamer = $TerrainStreamer
 @onready var camera: FlyCamera = $FlyCamera
@@ -29,6 +30,7 @@ var _bench_path: Array[Vector3] = []
 # swarm-utm link (optional).
 var swarm_link: SwarmLink
 var swarm_view: SwarmView
+var swarm_layers: SwarmLayers
 var _place_camera_on_ground := false
 var _camera_from_args := false
 var _swarm_extent := 500.0
@@ -38,6 +40,8 @@ var _swarm_test_step := 0
 var _swarm_test_log := {}
 var _swarm_seek := -1.0
 var _swarm_follow := -1
+## GIS layers to switch on at start, e.g. "hot,exposure,los,corridor,rings" or "traffic_s".
+var _swarm_gis := ""
 
 # Screenshot state.
 var _shot_path := ""
@@ -73,6 +77,8 @@ func _ready() -> void:
 			_swarm_follow = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--swarm-seek="):
 			_swarm_seek = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--swarm-gis="):
+			_swarm_gis = arg.get_slice("=", 1)
 		elif arg.begins_with("--swarm-test="):
 			_swarm_test_s = maxf(arg.get_slice("=", 1).to_float(), 5.0)
 		elif arg.begins_with("--camera="):
@@ -99,9 +105,25 @@ func _start_swarm() -> void:
 	swarm_view.name = "SwarmView"
 	add_child(swarm_view)
 	swarm_view.setup(swarm_link, streamer, camera, config.drone_span_m)
+	swarm_layers = SwarmLayers.new()
+	swarm_layers.name = "SwarmLayers"
+	add_child(swarm_layers)
+	swarm_layers.setup(swarm_view, swarm_link)
+	for part in _swarm_gis.split(",", false):
+		match part:
+			"exposure": swarm_layers.show_exposure = true
+			"los": swarm_layers.show_los = true
+			"corridor": swarm_layers.show_corridor = true
+			"rings": swarm_layers.show_rings = true
+			"now": swarm_layers.los_up_to_now = true
+			_:
+				var i := SwarmLayers.METRICS.find(part)
+				if i > 0:
+					swarm_layers.metric_index = i
 	swarm_link.hello_received.connect(_on_swarm_hello)
 	hud.swarm = swarm_view
 	hud.swarm_link = swarm_link
+	hud.swarm_layers = swarm_layers
 	if _swarm_follow >= 0:
 		swarm_view.follow(_swarm_follow)
 	swarm_link.start(config.swarm_url)
@@ -170,6 +192,9 @@ func _process_swarm_test(delta: float) -> void:
 		"drones": swarm_view.drone_count(),
 		"nonconforming": swarm_view.nonconforming_count(),
 		"intent_boxes": swarm_view.box_count(),
+		"buildings": swarm_layers.building_count(),
+		"gis_sets": swarm_link.layers.size(),
+		"drones_with_predictions": swarm_view.predicted_count,
 		"sim_t": swarm_view.sim_t,
 		"speed": swarm_view.speed,
 		"events": swarm_view.recent_events,

@@ -56,6 +56,15 @@ def test_frame_message_yaw_conformance_and_truth(air):
     assert protocol.frame_msg(sc.frame(4.5))["veh"][0]["p"] == pytest.approx([45.5, 1.0, 4.5], abs=0.01)
 
 
+def test_buildings_message(air):
+    m = protocol.buildings_msg(air)
+    assert m["type"] == "buildings" and len(m["b"]) == len(air.buildings) > 0
+    b, src = m["b"][0], air.buildings[0]
+    assert b["id"] == src.osm_id and len(b["ring"]) == len(src.polygon) - 1          # sent open
+    assert b["ring"][0] == pytest.approx(src.polygon[0], abs=0.06) and b["top"] >= b["base"] >= 0.0
+    json.loads(protocol.dumps(m))
+
+
 def test_slow_vehicle_has_no_yaw():
     assert protocol.yaw_of([0.1, 0.2, 5.0]) is None
     assert protocol.yaw_of([0.0, 3.0, 0.0]) == pytest.approx(math.pi / 2)
@@ -154,6 +163,8 @@ def test_replay_server_end_to_end(air):
         async with connect(f"ws://127.0.0.1:{port}") as ws:
             first = json.loads(await asyncio.wait_for(ws.recv(), 5))
             assert first["type"] == "hello" and first["mode"] == "replay" and first["span"] == [0.0, 10.0]
+            second = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            assert second["type"] == "buildings" and len(second["b"]) == len(air.buildings)
             await ws.send(json.dumps({"cmd": "seek", "t": 6}))
             for _ in range(60):
                 m = json.loads(await asyncio.wait_for(ws.recv(), 5))
