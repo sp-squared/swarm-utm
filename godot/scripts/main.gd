@@ -1,0 +1,335 @@
+extends Node3D
+## Wires the streamer, camera and HUD together, and runs the optional
+## benchmark flight or screenshot:
+##   godot --headless --path . -- --benchmark [--duration=60] [--report=/path/report.json]
+##   godot --path . -- --screenshot=/tmp/shot.png [--camera=x,y,z] [--look=x,y,z]
+##   godot --path . -- --swarm[=ws://127.0.0.1:8765]       (swarm-utm twin on the terrain)
+##   godot --headless --path . -- --swarm --swarm-test=20   (connect, exercise, report, quit)
+##   --swarm-seek=T starts a replay at sim time T; --swarm-follow=ID chases a drone
+
+@onready var streamer: TerrainStreamer = $TerrainStreamer
+@onready var camera: FlyCamera = $FlyCamera
+@onready var hud: CanvasLayer = $HUD
+@onready var sun: DirectionalLight3D = $Sun
+
+var config: TerrainConfig
+
+# Benchmark state.
+var _bench := false
+var _bench_t := 0.0
+var _bench_duration := 60.0
+var _bench_report_path := "user://benchmark_report.json"
+var _bench_next_log := 0.0
+var _bench_log: Array[Dictionary] = []
+var _bench_first_tile_s := -1.0
+var _bench_frame_ms_max := 0.0
+var _bench_frames := 0
+var _bench_path: Array[Vector3] = []
+
+# swarm-utm link (optional).
+var swarm_link: SwarmLink
+var swarm_view: SwarmView
+var _place_camera_on_ground := false
+var _camera_from_args := false
+var _swarm_extent := 500.0
+var _swarm_test_s := 0.0
+var _swarm_test_t := 0.0
+var _swarm_test_step := 0
+var _swarm_test_log := {}
+var _swarm_seek := -1.0
+var _swarm_follow := -1
+
+# Screenshot state.
+var _shot_path := ""
+var _shot_t := 0.0
+var _shot_quiet := 0.0
+
+
+func _ready() -> void:
+	var args := OS.get_cmdline_user_args()
+	config = TerrainConfig.load_from("res://terrain_config.cfg")
+	config.apply_cmdline(args)
+	sun.rotation_degrees = Vector3(-50.0, -30.0, 0.0)
+
+	streamer.setup(config, camera)
+	camera.streamer = streamer
+	hud.streamer = streamer
+	hud.camera = camera
+	hud.config = config
+
+	# Start south of the center, looking north over the target.
+	camera.look_from(Vector3(0.0, config.start_altitude_m, config.start_offset_south_m), Vector3(0.0, 400.0, 0.0))
+
+	for arg in args:
+		if arg == "--benchmark":
+			_bench = true
+		elif arg.begins_with("--duration="):
+			_bench_duration = maxf(arg.get_slice("=", 1).to_float(), 5.0)
+		elif arg.begins_with("--report="):
+			_bench_report_path = arg.get_slice("=", 1)
+		elif arg.begins_with("--screenshot="):
+			_shot_path = arg.get_slice("=", 1)
+		elif arg.begins_with("--swarm-follow="):
+			_swarm_follow = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--swarm-seek="):
+			_swarm_seek = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--swarm-test="):
+			_swarm_test_s = maxf(arg.get_slice("=", 1).to_float(), 5.0)
+		elif arg.begins_with("--camera="):
+			_camera_from_args = true
+			camera.global_position = _parse_vec3(arg.get_slice("=", 1), camera.global_position)
+			camera.look_from(camera.global_position, Vector3(0.0, 400.0, 0.0))
+		elif arg.begins_with("--look="):
+			_camera_from_args = true
+			camera.look_from(camera.global_position, _parse_vec3(arg.get_slice("=", 1), Vector3.ZERO))
+	if _bench:
+		_start_benchmark()
+	if config.swarm_enabled:
+		_start_swarm()
+	print("Godot Terrain Starter: %s (%.5f, %.5f), zoom %d-%d, offline=%s, imagery=%s" % [config.location_name,
+			config.center_lat, config.center_lon, config.root_zoom, config.max_zoom, config.offline,
+			not config.imagery_url.is_empty()])
+
+
+func _start_swarm() -> void:
+	swarm_link = SwarmLink.new()
+	swarm_link.name = "SwarmLink"
+	add_child(swarm_link)
+	swarm_view = SwarmView.new()
+	swarm_view.name = "SwarmView"
+	add_child(swarm_view)
+	swarm_view.setup(swarm_link, streamer, camera, config.drone_span_m)
+	swarm_link.hello_received.connect(_on_swarm_hello)
+	hud.swarm = swarm_view
+	hud.swarm_link = swarm_link
+	if _swarm_follow >= 0:
+		swarm_view.follow(_swarm_follow)
+	swarm_link.start(config.swarm_url)
+	print("Swarm: connecting to %s" % config.swarm_url)
+
+
+## Moves the terrain to the twin's world origin and frames the world.
+func _on_swarm_hello(msg: Dictionary) -> void:
+	var o: Dictionary = msg.get("origin", {})
+	var lat := float(o.get("lat", config.center_lat))
+	var lon := float(o.get("lon", config.center_lon))
+	config.location_name = "swarm-utm: %s" % str(msg.get("world", "?"))
+	if absf(lat - streamer.frame.center_lat) > 1e-9 or absf(lon - streamer.frame.center_lon) > 1e-9:
+		streamer.recenter(lat, lon)
+	var b: Array = msg.get("bounds_m", [-500, -500, 500, 500])
+	_swarm_extent = 300.0
+	for v: Variant in b:
+		_swarm_extent = maxf(_swarm_extent, absf(float(v)))
+	_place_camera_on_ground = not _camera_from_args
+	if _swarm_seek >= 0.0:
+		swarm_link.send_command("seek", {"t": _swarm_seek})
+	print("Swarm: world %s at %.6f, %.6f (%s), %d hubs, %d no-fly volumes" % [msg.get("world", "?"), lat, lon,
+			msg.get("mode", "?"), (msg.get("hubs", []) as Array).size(), (msg.get("no_fly", []) as Array).size()])
+
+
+## Once the ground under the origin is known, look at the world from the south.
+func _place_swarm_camera() -> void:
+	var g := streamer.get_height_at(Vector3.ZERO)
+	if is_nan(g):
+		return
+	_place_camera_on_ground = false
+	var h := g + _swarm_extent * 0.8
+	camera.look_from(Vector3(0.0, h, _swarm_extent * 1.6), Vector3(0.0, g, 0.0))
+
+
+## Headless check of the swarm link: connect, change speed, seek, report.
+func _process_swarm_test(delta: float) -> void:
+	_swarm_test_t += delta
+	var replay := swarm_view.mode == "replay"
+	if _swarm_test_step == 0 and _swarm_test_t > 3.0 and swarm_link.is_open():
+		_swarm_test_step = 1
+		_swarm_test_log["t_before_seek"] = swarm_view.sim_t
+		if replay:
+			swarm_link.send_command("speed", {"speed": 4.0})
+			var span: Array = swarm_link.hello.get("span", [0.0, 0.0])
+			var mid := (float(span[0]) + float(span[1])) * 0.5
+			_swarm_test_log["seek_to"] = mid
+			swarm_link.send_command("seek", {"t": mid})
+	if _swarm_test_t < _swarm_test_s:
+		return
+	var sample := {}
+	for id in [0, 1, 2, 3]:
+		var p: Variant = swarm_view.drone_position(id)
+		if p != null:
+			var gp: Vector3 = p
+			sample[str(id)] = {"godot": [snappedf(gp.x, 0.1), snappedf(gp.y, 0.1), snappedf(gp.z, 0.1)],
+					"ground": snappedf(swarm_view.ground_at(gp.x, gp.z), 0.1)}
+	var out := {
+		"url": config.swarm_url,
+		"connected": swarm_link.is_open(),
+		"world": swarm_view.world_name,
+		"mode": swarm_view.mode,
+		"origin": [swarm_view.origin_lat, swarm_view.origin_lon],
+		"terrain_center": [streamer.frame.center_lat, streamer.frame.center_lon],
+		"messages": swarm_link.stats,
+		"drones": swarm_view.drone_count(),
+		"nonconforming": swarm_view.nonconforming_count(),
+		"intent_boxes": swarm_view.box_count(),
+		"sim_t": swarm_view.sim_t,
+		"speed": swarm_view.speed,
+		"events": swarm_view.recent_events,
+		"terrain_visible_tiles": streamer.stats["visible"],
+		"origin_ground_m": streamer.get_height_at(Vector3.ZERO),
+		"sample_positions": sample,
+	}
+	out.merge(_swarm_test_log)
+	print("[swarm-test] " + JSON.stringify(out))
+	var ok := bool(out["connected"]) and int(swarm_link.stats["frames"]) > 0 and int(out["drones"]) > 0 \
+			and absf(streamer.frame.center_lat - swarm_view.origin_lat) < 1e-9
+	if replay:
+		ok = ok and is_equal_approx(swarm_view.speed, 4.0) and swarm_view.sim_t >= float(_swarm_test_log.get("seek_to", 0.0)) - 1.0
+	print("[swarm-test] RESULT " + ("PASS" if ok else "FAIL"))
+	_swarm_test_s = 0.0
+	get_tree().quit(0 if ok else 1)
+
+
+func _parse_vec3(text: String, fallback: Vector3) -> Vector3:
+	var p := text.split(",")
+	if p.size() != 3:
+		return fallback
+	return Vector3(p[0].to_float(), p[1].to_float(), p[2].to_float())
+
+
+## Waits until nothing is loading (or 90 s), then saves the frame and quits.
+func _process_screenshot(delta: float) -> void:
+	_shot_t += delta
+	var busy := streamer.fetcher.queued_count() + streamer.fetcher.inflight_count() + int(streamer.stats["building"])
+	_shot_quiet = _shot_quiet + delta if busy == 0 and _shot_t > 2.0 else 0.0
+	if _shot_quiet < 1.5 and _shot_t < 90.0:
+		return
+	var img := get_viewport().get_texture().get_image()
+	var err := img.save_png(_shot_path)
+	print("Screenshot saved to %s (error %d) after %.1f s, %d tiles visible" % [_shot_path, err, _shot_t,
+			streamer.stats["visible"]])
+	_shot_path = ""
+	get_tree().quit(0 if err == OK else 1)
+
+
+func _start_benchmark() -> void:
+	camera.autopilot = true
+	Engine.max_fps = 60
+	streamer.tile_ready.connect(func(_k: int) -> void:
+		if _bench_first_tile_s < 0.0:
+			_bench_first_tile_s = _bench_t)
+	# Flight: high overview, descend over downtown, fly east toward Mentone and
+	# the foothills, then climb out. Heights are above ground where terrain is
+	# loaded (see _process).
+	_bench_path = [
+		Vector3(0, 6000, 6000),
+		Vector3(0, 6000, 6000),
+		Vector3(0, 400, 1200),
+		Vector3(0, 250, 0),
+		Vector3(6000, 300, -1500),
+		Vector3(12000, 600, -3000),
+		Vector3(4000, 4000, 4000),
+	]
+	print("Benchmark: %.0f s flight, report -> %s" % [_bench_duration, _bench_report_path])
+
+
+func _process(delta: float) -> void:
+	if _place_camera_on_ground:
+		_place_swarm_camera()
+	if _swarm_test_s > 0.0 and swarm_view != null:
+		_process_swarm_test(delta)
+	if not _shot_path.is_empty():
+		_process_screenshot(delta)
+	if not _bench:
+		return
+	_bench_t += delta
+	_bench_frames += 1
+	if _bench_t > 1.0:
+		_bench_frame_ms_max = maxf(_bench_frame_ms_max, delta * 1000.0)
+
+	# Position along the path (piecewise linear), heights as clearance above ground.
+	var u := clampf(_bench_t / _bench_duration, 0.0, 1.0) * (_bench_path.size() - 1)
+	var i := mini(int(u), _bench_path.size() - 2)
+	var p := _bench_path[i].lerp(_bench_path[i + 1], u - i)
+	var ground := streamer.get_height_at(p)
+	var target_y := p.y + (ground if not is_nan(ground) else 400.0)
+	var pos := Vector3(p.x, target_y, p.z)
+	var ahead := _bench_path[mini(i + 2, _bench_path.size() - 1)]
+	camera.global_position = pos
+	var look := Vector3(ahead.x, target_y - 200.0, ahead.z - 1.0)
+	if pos.distance_to(look) > 1.0:
+		camera.look_at(look, Vector3.UP)
+
+	if _bench_t >= _bench_next_log:
+		_bench_next_log += 1.0
+		_log_sample()
+	if _bench_t >= _bench_duration:
+		_finish_benchmark()
+
+
+func _log_sample() -> void:
+	var s := streamer.stats
+	var f := streamer.fetcher.stats
+	var built: int = s["meshes_built"]
+	var sample := {
+		"t": snappedf(_bench_t, 0.01),
+		"cam": [roundf(camera.global_position.x), roundf(camera.global_position.y), roundf(camera.global_position.z)],
+		"agl": snappedf(camera.height_above_ground(), 0.1) if not is_nan(camera.height_above_ground()) else null,
+		"visible": s["visible"],
+		"visible_by_zoom": s["visible_by_zoom"].duplicate(),
+		"loaded": s["ready"],
+		"building": s["building"],
+		"waiting": s["requested"],
+		"failed": s["failed"],
+		"queued": streamer.fetcher.queued_count(),
+		"inflight": streamer.fetcher.inflight_count(),
+		"downloaded": f["responses_ok"],
+		"cache_hits": f["cache_hits"],
+		"net_failures": f["failures"],
+		"mb": snappedf(f["bytes_downloaded"] / 1048576.0, 0.01),
+		"meshes_built": built,
+		"build_ms_avg": snappedf(s["build_ms_total"] / maxi(built, 1), 0.01),
+		"evicted": s["evicted"],
+	}
+	_bench_log.append(sample)
+	print("[bench] t=%5.1fs cam=%s agl=%s visible=%d %s loaded=%d building=%d waiting=%d queued=%d inflight=%d dl=%d cache=%d fail=%d MB=%.2f mesh_ms_avg=%.1f" % [
+		sample["t"], str(sample["cam"]), str(sample["agl"]), sample["visible"], str(sample["visible_by_zoom"]),
+		sample["loaded"], sample["building"], sample["waiting"], sample["queued"], sample["inflight"],
+		sample["downloaded"], sample["cache_hits"], sample["net_failures"], sample["mb"], sample["build_ms_avg"]])
+
+
+func _finish_benchmark() -> void:
+	_bench = false
+	var s := streamer.stats
+	var f := streamer.fetcher.stats
+	var built: int = s["meshes_built"]
+	var summary := {
+		"location": config.location_name,
+		"center": [config.center_lat, config.center_lon],
+		"duration_s": snappedf(_bench_t, 0.01),
+		"frames": _bench_frames,
+		"avg_fps": snappedf(_bench_frames / maxf(_bench_t, 0.001), 0.1),
+		"max_frame_ms_after_1s": snappedf(_bench_frame_ms_max, 0.1),
+		"first_tile_ready_s": snappedf(_bench_first_tile_s, 0.01),
+		"meshes_built": built,
+		"build_ms_avg": snappedf(s["build_ms_total"] / maxi(built, 1), 0.01),
+		"build_ms_max": snappedf(s["build_ms_max"], 0.01),
+		"tiles_downloaded": f["responses_ok"],
+		"cache_hits": f["cache_hits"],
+		"network_failures": f["failures"],
+		"megabytes_downloaded": snappedf(f["bytes_downloaded"] / 1048576.0, 0.01),
+		"imagery_applied": s["imagery_applied"],
+		"imagery_failed": s["imagery_failed"],
+		"evicted": s["evicted"],
+		"max_visible": _bench_log.reduce(func(m: int, x: Dictionary) -> int: return maxi(m, x["visible"]), 0),
+		"offline": config.offline,
+		"samples": _bench_log,
+	}
+	var f_out := FileAccess.open(_bench_report_path, FileAccess.WRITE)
+	if f_out != null:
+		f_out.store_string(JSON.stringify(summary, "  "))
+		f_out.close()
+	var short := summary.duplicate()
+	short.erase("samples")
+	print("[bench] SUMMARY " + JSON.stringify(short))
+	var ok: bool = built > 0 and int(summary["max_visible"]) > 0
+	print("[bench] RESULT " + ("PASS" if ok else "FAIL"))
+	get_tree().quit(0 if ok else 1)

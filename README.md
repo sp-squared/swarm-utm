@@ -17,6 +17,7 @@ emergency, inspection), with machine-checked separation guarantees.
 | Gazebo + visualization (milestone 6) | done (Docker Desktop, CPU) | PX4 x500s in the OSM world in Gazebo Harmonic (`--plant px4gz`); 3 vehicles flown, conformance 1.0, verified audit consistent; viewer with headless video and a live link (`scripts/gz_view.py`), Foxglove export; `docs/visualization.md` |
 | Digital twin (milestone 4.5) | done | `swarm_sim/twin/`: telemetry → state → verified conformance → replan / calibrate / predict, against Tier A, PX4 SITL or a replayed log; Theorem 3 (`docs/twin.md`) |
 | CesiumJS viewer | done (replay and live) | `swarm_sim/cesium/`, `scripts/cesium_view.py`, `run_twin.py --cesium`: drone poses over a WebSocket to a browser page with Google Photorealistic 3D Tiles and Cesium OSM Buildings; `docs/cesium.md` |
+| Godot viewer | started (replay and live) | `godot/`: Godot 4 project, the same WebSocket feed as the CesiumJS page, drawn on streamed open terrain (AWS Terrain Tiles, no key); drones, trails, hubs, no-fly volumes, intent boxes, replay keys; `docs/godot.md` |
 | GIS workflow | done | `swarm_sim/gis/`, `scripts/gis_workflow.py`: runs -> GeoPackage, Moran's I / Gi* hot spots, exposure, road-vs-drone, web map; `docs/gis.md` |
 | Detection benchmark | harness done; Jetson runs pending | `detectbench/`: YOLO26n/s + RF-DETR Nano at FP32/INT8 on a Jetson Orin Nano — p50/p95/p99 per stage and end to end, zero-shot mAP@50 + size-binned recall, INT8 cost, 10-min sustained (throttling), peak memory; `docs/detect_bench.md` |
 
@@ -98,6 +99,9 @@ docker compose -f docker/compose.yaml --profile jetson build detect
 docker compose -f docker/compose.yaml --profile jetson run --rm detect bash scripts/detect_demo.sh
 ```
 
+Godot viewer (optional, `docs/godot.md`): open `godot/project.godot` in Godot 4.8, start a feed
+(`python scripts/cesium_view.py runs_twin/<run>`, or `run_twin.py ... --cesium`), press Play. No Cesium ion token needed.
+
 GIS workflow (optional, `docs/gis.md`): any Tier A run becomes georeferenced layers (GeoPackage, UTM), hot-spot and
 exposure maps, a road-vs-drone network comparison, and a Leaflet web map. It does not touch the simulator.
 
@@ -137,7 +141,8 @@ scripts/     osm_to_world, run_tier_a, audit_run, compare_policies, demo.sh;
 configs/     tier_a.yaml, twin.yaml, hubs_mini_town.yaml, detect_bench.yaml
 docker/      eval, proofs, px4 (PX4 SITL + MAVSDK), sim (Gazebo Jetty), gz (24.04 + Gazebo Harmonic),
              px4gz (PX4 + Gazebo bridge) images + compose
-docs/        architecture, twin, visualization, proofs, osm, decisions, detect_bench
+godot/       Godot 4 viewer: streamed open terrain + the twin feed (scripts/swarm/), tests/run_tests.gd
+docs/        architecture, twin, visualization, cesium, godot, proofs, osm, decisions, detect_bench
 docs/results/  index and per-milestone tables (milestone4, milestone4_5, milestone5, milestone5_5, detect)
 Makefile     test, lint, demo, docker and proof targets (make help)
 ```
