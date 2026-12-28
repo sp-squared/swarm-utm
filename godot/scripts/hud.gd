@@ -44,13 +44,13 @@ func _process(delta: float) -> void:
 		"%s   FPS %d" % [config.location_name, Engine.get_frames_per_second()],
 		"Camera  %.5f, %.5f   alt %.0f m   above ground %s" % [ll[1], ll[0], camera.global_position.y,
 				"?" if is_nan(agl) else "%.0f m" % agl],
-		"Tiles  visible %d (1 m detail %d)   loaded %d   building %d   waiting %d   failed %d   collision %d" % [
-				s["visible"], s["visible_detail"], s["ready"], s["building"], s["requested"], s["failed"],
-				s["colliders"]],
+		"Tiles  visible %d (1 m detail %d, sharp imagery %d)   loaded %d   building %d   waiting %d   failed %d   collision %d" % [
+				s["visible"], s["visible_detail"], s["visible_imagery_detail"], s["ready"], s["building"],
+				s["requested"], s["failed"], s["colliders"]],
 		"Network  queued %d   in flight %d   downloaded %d (%.1f MB)   cache hits %d" % [
 				streamer.fetcher.queued_count(), streamer.fetcher.inflight_count(), f["responses_ok"],
 				f["bytes_downloaded"] / 1048576.0, f["cache_hits"]],
-		"Right mouse / Tab: look   WASD QE: move   Shift: fast   Wheel: speed",
+		"Right mouse / Tab: look   WASD QE: move   Shift: fast   Wheel: speed   K: orbit the point you look at",
 	])
 	if not splats.is_empty():
 		var shown := 0
@@ -76,6 +76,10 @@ func _process(delta: float) -> void:
 	var parts := ["Terrain: AWS Terrain Tiles. 3DEP, GMTED2010 and SRTM data courtesy of the U.S. Geological Survey (full list in ATTRIBUTION.md)"]
 	if config.has_detail():
 		parts.append("1 m terrain: USGS 3DEP")
+	if config.has_imagery_detail():
+		parts.append("Sharp imagery: USGS NAIP")
 	if not config.imagery_url.is_empty():
 		parts.append("Imagery: USGS The National Map")
+	if swarm_layers != null and swarm_layers.building_count() > 0:
+		parts.append("Buildings: OpenStreetMap contributors")
 	_attribution.text = "   ".join(parts)

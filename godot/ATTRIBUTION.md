@@ -60,3 +60,16 @@ USGS-authored or produced data and information are in the public domain;
 USGS asks for credit when the data is presented or published, for example
 "Imagery courtesy of the U.S. Geological Survey, The National Map."
 Check the service description page for current terms before heavy use.
+
+## Sharp imagery (optional): USGS NAIP
+
+Tiles made by scripts/build_naip_tiles.py come from the USGS National
+Agriculture Imagery Program image services (imagery.nationalmap.gov,
+USGSNAIPPlus / USGSNAIPImagery), public domain. Credit: "Imagery: USGS
+National Agriculture Imagery Program (NAIP)."
+
+## Buildings: OpenStreetMap
+
+Building footprints and heights drawn from a world folder (or the twin
+feed) come from OpenStreetMap: (c) OpenStreetMap contributors, available
+under the Open Database License (ODbL), https://www.openstreetmap.org/copyright.

@@ -12,8 +12,8 @@ live twin (run_twin.py --cesium) ------------------------^              terrain:
 
 Unlike the CesiumJS page it needs no Cesium ion account or token: elevation comes from the public AWS Terrain Tiles
 (USGS 3DEP over the US) and optional imagery from the USGS National Map. Buildings are the sim's own OSM footprints and
-heights (the ones its clearance checks use), sent by the server after `hello`. In exchange there are no photorealistic
-tiles. It is the starting point for a game-engine twin: Godot gives physics, cameras,
+heights (the ones its clearance checks use), sent by the server after `hello`, or read from the world folder when no
+feed runs. In exchange there are no photorealistic tiles. It is the starting point for a game-engine twin: Godot gives physics, cameras,
 input and desktop builds that a browser page does not.
 
 ![mini_town replay in Godot: buildings, intent boxes and the twin's predictions](figures/godot_buildings_predictions.png)
@@ -34,6 +34,18 @@ input and desktop builds that a browser page does not.
 3. Press Play (F5) in Godot. It connects to `ws://127.0.0.1:8765` (`godot/terrain_config.cfg`, `[swarm]`), moves the
    terrain to the world's origin from the server's `hello`, and frames the world from the south.
 
+Without a feed, the viewer draws the world from its folder: the buildings, hubs and no-fly volumes Gazebo shows,
+from `data/worlds/redlands_downtown/airspace.json` by default (`[swarm] world`, or `--world=<folder or json>`;
+`--no-world` turns it off). Make the folder once, if you haven't (it is git-ignored, so a fresh clone lacks it):
+
+```bash
+python fetch_osm.py                                  # OSM extract of downtown Redlands -> data/osm/redlands_downtown.osm
+python scripts/osm_to_world.py --osm data/osm/redlands_downtown.osm --name redlands_downtown \
+  --hubs configs/hubs_redlands_downtown.yaml
+```
+
+A feed that connects later replaces the world and keeps the camera where it is when it is the same world.
+
 Or from a terminal: `godot --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-seek=900 --swarm-follow=3`
 (`--swarm-gis=hot,exposure,los,corridor,rings` switches GIS layers on at start).
 
@@ -44,6 +56,7 @@ Each Godot window, like each browser tab, has its own replay clock on the server
 | Key | Action |
 |---|---|
 | Right mouse (hold) or Tab, W A S D, Q / E, Shift, wheel | Fly the camera |
+| K | Orbit the ground point in the middle of the screen, circling slowly (no feed needed); right mouse turns and tilts, wheel zooms, a move key or K again flies on |
 | P | Play / pause (replay) |
 | R | Restart (replay) |
 | , and . | Seek 30 s back / forward (replay) |
@@ -68,9 +81,10 @@ Each Godot window, like each browser tab, has its own replay clock on the server
 
   ![Chase camera on drone 13 inside its intent boxes](figures/godot_chase.png)
 
-* **Buildings**: the sim's OSM footprints extruded from base to top, standing on the terrain at their centre. Darker grey
-  where the height comes from an OSM tag or levels, lighter where it is the per-type default (most of the Redlands
-  extract), so you can see which heights are guesses.
+* **Buildings**: the sim's OSM footprints extruded from base to top, in Gazebo's per-building greys with flat faces,
+  casting sun shadows on the ground (`[lighting]`; the sun is Gazebo's, high in the south-east). The top is measured
+  from the ground at the footprint's centre, and walls reach down to the lowest ground under it, so none float on a
+  slope. The summary of a world (`data/worlds/<name>/summary.json`) says how many heights are per-type defaults.
 * **Predictions**: a cyan line from each drone through the twin's +10 / 30 / 60 s positions, with a cross at each,
   fading with time ahead. They come every 10 s of sim time, and the last ones stay until the next.
 * **GIS layers** (`--gis`, as in the page): 50 m cells on the ground by a metric (one-hue ramp) or the Gi* hot spots
@@ -111,6 +125,34 @@ python scripts/build_dem_tiles.py --lat .. --lon .. --dem a.tif b.tif --out <fol
   come from the twin's OSM footprints as before.
 
 ![Hills south of downtown Redlands: AWS z15 (top) and 1 m 3DEP (bottom)](figures/godot_1m_terrain.png)
+
+![mini_town from its world folder, no feed: Gazebo's greys and sun shadows (ground here without imagery)](figures/godot_world_no_feed.png)
+
+## Sharp aerial imagery: 0.5 m NAIP tiles
+
+The National Map imagery the viewer streams stops at z16, about 2 m per pixel here, which is what blurs at low,
+angled views. Gazebo instead drapes one USGS NAIP photo at 0.6 m (`scripts/fetch_imagery.py`).
+`scripts/build_naip_tiles.py` cuts NAIP into the viewer's tile grid, so the Godot ground is as sharp as Gazebo's, and
+over the whole 1 m terrain area rather than only the world's square:
+
+```bash
+pip install -r requirements-dem.txt                         # pillow, numpy (already there for the 1 m terrain)
+python scripts/build_naip_tiles.py                          # the area of godot/dem_tiles, or 3 km around downtown
+python scripts/build_naip_tiles.py --radius 1500            # smaller area, fewer requests
+python scripts/build_naip_tiles.py --from-world data/worlds/redlands_downtown   # Gazebo's own photo, no network
+```
+
+* **Source**: the USGS NAIP image services Gazebo's photo comes from (`USGSNAIPPlus`, then `USGSNAIPImagery`), asked
+  for 2048 px Web Mercator blocks (8 x 8 tiles at z18). No account or key. 3 km around downtown is about 2,700 z18
+  tiles in about 50 requests, a few minutes. Run it again to resume after a time-out (HTTP 504 happens): blocks on
+  disk are skipped. `--from-world` instead resamples a world's `imagery/ground.png` (undoing `--flip-x/--flip-y/
+  --rotate`), which covers only the world's ground square.
+* **Output**: `godot/naip_tiles/{z}/{x}/{y}.jpg` (256 px) and `tiles.json`. z18 is the photo (about 0.5 m per pixel),
+  z17 and z16 are averaged from it. Git-ignored, with a `.gdignore`.
+* **In the viewer** (`terrain_config.cfg`, `[imagery_detail]`): inside the bounds, tiles from z16 down are textured
+  from these tiles (z19 meshes show a quarter of a z18 tile), and the National Map imagery is used everywhere else and
+  wherever a tile is missing. The HUD counts visible tiles with sharp imagery. `--no-imagery-detail` switches it off.
+  Textures are filtered anisotropically (16x, `project.godot`), which keeps them sharp at grazing angles.
 
 ## Collision
 
