@@ -2,8 +2,11 @@ class_name SwarmLayers
 extends Node3D
 ## Buildings and GIS layers for the swarm-utm viewer.
 ##
-## Buildings: the sim's OSM footprints (the server's `buildings` message),
-## extruded from base to top above the terrain at each footprint.
+## Buildings: the sim's OSM footprints (the server's `buildings` message, or
+## the world's airspace.json without a feed), extruded from base to top above
+## the terrain at each footprint, in Gazebo's per-building greys, with flat
+## faces, so they cast shadows on the ground. Walls reach down to the lowest
+## ground under the footprint, so none float on a slope.
 ## GIS (`layers` messages, from cesium_view.py --gis): 50 m cells coloured by a
 ## metric or Gi* hot spots, building exposure, LoS events, the flown corridor
 ## and hub buffers, as in the CesiumJS page.
@@ -56,6 +59,7 @@ func setup(p_view: SwarmView, p_link: SwarmLink) -> void:
 	_buildings_node.name = "Buildings"
 	var bm := StandardMaterial3D.new()
 	bm.vertex_color_use_as_albedo = true
+	bm.vertex_color_is_srgb = true # Gazebo's greys are display values.
 	bm.roughness = 0.9
 	bm.cull_mode = BaseMaterial3D.CULL_DISABLED
 	_buildings_node.material_override = bm
@@ -110,7 +114,8 @@ static func hsl(h: float, s: float, l: float, a: float = 1.0) -> Color:
 
 ## Adds an extruded footprint (walls and roof) to a SurfaceTool. `ring` is a
 ## list of [x, y] sim points (x east, y north), heights are Godot y values.
-static func add_prism(st: SurfaceTool, ring: Array, y0: float, y1: float, color: Color) -> bool:
+static func add_prism(st: SurfaceTool, ring: Array, y0: float, y1: float, color: Color,
+		roof_lighten: float = 0.15) -> bool:
 	var poly := PackedVector2Array()
 	for p: Array in ring:
 		poly.append(Vector2(float(p[0]), float(p[1])))
@@ -129,7 +134,7 @@ static func add_prism(st: SurfaceTool, ring: Array, y0: float, y1: float, color:
 		var b1 := Vector3(b.x, y1, -b.y)
 		for v: Vector3 in [a0, b0, b1, a0, b1, a1]:
 			st.add_vertex(v)
-	var roof := color.lightened(0.15)
+	var roof := color.lightened(roof_lighten)
 	st.set_color(roof)
 	for i in tris.size():
 		var p := poly[tris[i]]
@@ -151,6 +156,22 @@ static func add_drape(st: SurfaceTool, ring: Array, y: float, color: Color) -> b
 		var p := poly[tris[i]]
 		st.add_vertex(Vector3(p.x, y, -p.y))
 	return true
+
+
+## Lowest terrain height under a footprint's corners and centroid.
+func _ring_ground_min(ring: Array) -> float:
+	var g := _ring_ground(ring)
+	for p: Array in ring:
+		g = minf(g, view.ground_at(float(p[0]), -float(p[1])))
+	return g
+
+
+## Gazebo's building grey (swarm_sim.osm._building_visual): 0.55-0.80 by OSM id,
+## slightly warm. (id * 2654435761) % 1000, without 64-bit overflow.
+static func gazebo_shade(osm_id: int) -> Color:
+	var v := posmod(posmod(osm_id, 1000) * 761, 1000)
+	var shade := 0.55 + 0.25 * v / 1000.0
+	return Color(shade, shade * 0.97, shade * 0.92)
 
 
 func _ring_ground(ring: Array) -> float:
@@ -187,14 +208,15 @@ func _build_buildings() -> void:
 		return
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_smooth_group(-1) # Flat faces: crisp edges like Gazebo's boxes.
 	var any := false
 	for b: Dictionary in list:
 		var ring: Array = b.get("ring", [])
 		var g := _ring_ground(ring)
-		# Heights from a tag or levels are darker than per-type defaults.
-		var col := Color(0.62, 0.6, 0.57) if str(b.get("src", "")) == "default" else Color(0.48, 0.47, 0.45)
-		var top := maxf(float(b.get("top", 0.0)), float(b.get("base", 0.0)) + 0.5)
-		any = add_prism(st, ring, g + float(b.get("base", 0.0)), g + top, col) or any
+		var base := float(b.get("base", 0.0))
+		var y0 := g + base if base > 0.0 else _ring_ground_min(ring) - 0.3
+		var top := maxf(float(b.get("top", 0.0)), base + 0.5)
+		any = add_prism(st, ring, y0, g + top, gazebo_shade(int(b.get("id", 0))), 0.0) or any
 	if not any:
 		_buildings_node.mesh = null
 		return

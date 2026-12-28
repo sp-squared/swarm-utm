@@ -22,3 +22,5 @@ enabled=PackedStringArray("res://addons/gdgs/plugin.cfg")
 [rendering]
 
 renderer/rendering_method="forward_plus"
+textures/default_filters/anisotropic_filtering_level=4
+anti_aliasing/quality/msaa_3d=2

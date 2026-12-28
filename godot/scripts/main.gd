@@ -8,6 +8,7 @@ extends Node3D
 ##   --swarm-seek=T starts a replay at sim time T; --swarm-follow=ID chases a drone;
 ##   --swarm-gis=hot,exposure,los,corridor,rings switches GIS layers on at start
 ##   godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   (Gaussian splat on the ground)
+##   godot --path . -- --world=../data/worlds/redlands_downtown   (a world's buildings without a feed)
 
 @onready var streamer: TerrainStreamer = $TerrainStreamer
 @onready var camera: FlyCamera = $FlyCamera
@@ -43,6 +44,8 @@ var _swarm_seek := -1.0
 var _swarm_follow := -1
 ## GIS layers to switch on at start, e.g. "hot,exposure,los,corridor,rings" or "traffic_s".
 var _swarm_gis := ""
+## World shown by the last hello, so a feed for the same world keeps the camera.
+var _hello_world := ""
 
 # Gaussian splats on the terrain (terrain_config.cfg [splats], --splat=).
 var splats: Array[GeoSplat] = []
@@ -57,7 +60,7 @@ func _ready() -> void:
 	var args := OS.get_cmdline_user_args()
 	config = TerrainConfig.load_from("res://terrain_config.cfg")
 	config.apply_cmdline(args)
-	sun.rotation_degrees = Vector3(-50.0, -30.0, 0.0)
+	_setup_sun()
 
 	streamer.setup(config, camera)
 	camera.streamer = streamer
@@ -102,7 +105,7 @@ func _ready() -> void:
 	hud.splats = splats
 	if _bench:
 		_start_benchmark()
-	if config.swarm_enabled:
+	if config.swarm_enabled or not config.world_file().is_empty():
 		_start_swarm()
 	print("Godot Terrain Starter: %s (%.5f, %.5f), zoom %d-%d, offline=%s, imagery=%s" % [config.location_name,
 			config.center_lat, config.center_lon, config.root_zoom, config.deepest_zoom(), config.offline,
@@ -138,8 +141,27 @@ func _start_swarm() -> void:
 	hud.swarm_layers = swarm_layers
 	if _swarm_follow >= 0:
 		swarm_view.follow(_swarm_follow)
-	swarm_link.start(config.swarm_url)
-	print("Swarm: connecting to %s" % config.swarm_url)
+	var wf := config.world_file()
+	if not wf.is_empty():
+		if swarm_link.load_world(wf):
+			print("World: %s, %d buildings, shown until a feed connects" % [wf, swarm_layers.building_count()])
+		else:
+			print("World: no %s yet (make it with fetch_osm.py and scripts/osm_to_world.py, docs/godot.md)" % wf)
+	if config.swarm_enabled:
+		swarm_link.start(config.swarm_url)
+		print("Swarm: connecting to %s" % config.swarm_url)
+
+
+## Sun from Gazebo's world.sdf (direction -0.4 0.25 -0.9 in x east, y north,
+## z up: high in the south-east), with shadows so buildings stand out.
+func _setup_sun() -> void:
+	var dir := Vector3(-0.4, -0.9, -0.25).normalized() # Godot: x east, y up, -z north
+	sun.look_at_from_position(Vector3.ZERO, dir, Vector3.UP)
+	sun.light_energy = 1.05 # The sun is higher than before (63 deg): keep the ground as bright.
+	sun.shadow_enabled = config.shadows
+	sun.directional_shadow_max_distance = config.shadow_distance_m
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.shadow_blur = 1.0
 
 
 ## Moves the terrain to the twin's world origin and frames the world.
@@ -154,7 +176,10 @@ func _on_swarm_hello(msg: Dictionary) -> void:
 	_swarm_extent = 300.0
 	for v: Variant in b:
 		_swarm_extent = maxf(_swarm_extent, absf(float(v)))
-	_place_camera_on_ground = not _camera_from_args
+	var world := str(msg.get("world", "?"))
+	# A feed for the world already on screen (from its world folder) keeps the camera where it is.
+	_place_camera_on_ground = not _camera_from_args and world != _hello_world
+	_hello_world = world
 	if _swarm_seek >= 0.0:
 		swarm_link.send_command("seek", {"t": _swarm_seek})
 	print("Swarm: world %s at %.6f, %.6f (%s), %d hubs, %d no-fly volumes" % [msg.get("world", "?"), lat, lon,

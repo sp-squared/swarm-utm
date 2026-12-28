@@ -26,6 +26,8 @@ func _initialize() -> void:
 	_test_mesh_subrect()
 	_test_detail_config()
 	_test_splat_spec()
+	_test_imagery_detail_config()
+	_test_world_messages()
 	_run_async_tests()
 
 
@@ -34,6 +36,8 @@ func _run_async_tests() -> void:
 	await _test_collision_shape()
 	_test_splat_runtime_load()
 	await _test_streamer_detail_and_collision()
+	_test_world_file_load()
+	await _test_orbit_math()
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
 
@@ -402,17 +406,25 @@ func _test_streamer_detail_and_collision() -> void:
 	# (Off the exact middle: that is a corner shared by four z19 bodies, where
 	# a ray can slip between them under Jolt.)
 	var probe := frame.tile_origin_local(mk) + Vector3(0.53, 0.0, 0.47) * frame.tile_ground_size(17)
+	var sharp := Image.create(32, 32, false, Image.FORMAT_RGB8)
+	sharp.fill(Color(0.8, 0.3, 0.3))
+	var sharp_jpg := sharp.save_jpg_to_buffer(0.9)
 	for k16 in Geo.child_keys(Geo.make_key(15, cx, cy)):
 		_write_tile(dir + "/detail", k16, detail_png)
+		_write_tile(dir + "/sharp", k16, sharp_jpg)
 		for k17 in Geo.child_keys(k16):
 			if k17 != mk:
 				_write_tile(dir + "/detail", k17, detail_png)
+				_write_tile(dir + "/sharp", k17, sharp_jpg)
 	var w := Geo.merc_x_to_lon(Geo.tile_west(15, cx))
 	var e := Geo.merc_x_to_lon(Geo.tile_west(15, cx + 1))
 	var n := Geo.merc_y_to_lat(Geo.tile_north(15, cy))
 	var s := Geo.merc_y_to_lat(Geo.tile_north(15, cy + 1))
 	var mf := FileAccess.open(dir + "/detail/tiles.json", FileAccess.WRITE)
 	mf.store_string(JSON.stringify({"bounds": [w, s, e, n], "minzoom": 16, "maxzoom": 17}))
+	mf.close()
+	mf = FileAccess.open(dir + "/sharp/tiles.json", FileAccess.WRITE)
+	mf.store_string(JSON.stringify({"format": "jpg", "bounds": [w, s, e, n], "minzoom": 16, "maxzoom": 17}))
 	mf.close()
 
 	var cfg := TerrainConfig.new()
@@ -427,9 +439,11 @@ func _test_streamer_detail_and_collision() -> void:
 	cfg.cache_enabled = false
 	cfg.elevation_url = dir + "/base/{z}/{x}/{y}.png"
 	cfg.detail_url = dir + "/detail/{z}/{x}/{y}.png"
+	cfg.imagery_detail_url = dir + "/sharp/{z}/{x}/{y}.png"
 	cfg.collision_radius_m = 300.0
 	cfg._validate()
 	check(cfg.has_detail(), "streamer test: detail source on")
+	check(cfg.has_imagery_detail() and cfg.imagery_detail_max_zoom == 17, "streamer test: sharp imagery on")
 	var cam := Node3D.new()
 	root.add_child(cam)
 	cam.position = Vector3(0.0, 515.0, 0.0)
@@ -459,14 +473,29 @@ func _test_streamer_detail_and_collision() -> void:
 	check(absf(streamer.get_height_at(probe) - 400.0) < 0.05, "missing detail tile uses the base ground (%f)"
 			% streamer.get_height_at(probe))
 	check(int(st["colliders"]) > 0, "collision near the camera")
-	# Imagery: z16-z19 tiles share their z15 imagery tile, each showing its own part of it.
-	check(int(st["imagery_tiles"]) <= 25 and int(st["imagery_applied"]) >= int(st["visible"]) - int(by_zoom.get(14, 0)),
-			"imagery shared from z15 (%d tiles, applied %d)" % [st["imagery_tiles"], st["imagery_applied"]])
+	# Imagery: every drawn tile is textured; inside the sharp area z18-z19 tiles
+	# show their part of a z17 sharp tile, and over the missing one the z15
+	# base imagery instead.
+	check(int(st["imagery_applied"]) >= int(st["visible"]) - int(by_zoom.get(14, 0)),
+			"imagery on every tile (%d tiles, applied %d)" % [st["imagery_tiles"], st["imagery_applied"]])
+	check(int(st["visible_imagery_detail"]) > 0 and int(st["imagery_detail_missing"]) > 0,
+			"sharp imagery drawn (%d), missing one fell back" % st["visible_imagery_detail"])
 	var z19 := Geo.make_key(19, Geo.merc_to_tile_x(frame.local_to_merc_x(Vector3.ZERO), 19),
 			Geo.merc_to_tile_y(frame.local_to_merc_y(Vector3.ZERO), 19))
 	var entry: TerrainStreamer.TileEntry = streamer._entries.get(z19)
 	var rect: Vector4 = entry.material.get_shader_parameter("uv_rect") if entry != null and entry.material != null else Vector4.ZERO
-	check(is_equal_approx(rect.z, 1.0 / 16.0) and rect.x >= 0.0 and rect.x < 1.0, "z19 tile shows 1/16 of its z15 imagery (%s)" % str(rect))
+	check(entry != null and entry.img_layer == TerrainStreamer.LAYER_IMAGERY_DETAIL and is_equal_approx(rect.z, 0.25)
+			and rect.x >= 0.0 and rect.x < 1.0, "z19 tile shows 1/4 of its z17 sharp imagery (%s)" % str(rect))
+	var fell_back := 0
+	var fell_back_ok := true
+	for key: int in streamer._visible:
+		var en: TerrainStreamer.TileEntry = streamer._entries[key]
+		if Geo.key_z(key) >= 17 and Geo.ancestor_window(key, 17)[0] == mk:
+			fell_back += 1
+			var r4: Vector4 = en.material.get_shader_parameter("uv_rect")
+			fell_back_ok = fell_back_ok and en.img_layer == TerrainStreamer.LAYER_IMAGERY \
+					and Geo.key_z(en.img_key) == 15 and is_equal_approx(r4.z, 1.0 / float(1 << (Geo.key_z(key) - 15)))
+	check(fell_back > 0 and fell_back_ok, "tiles over the missing sharp tile use the z15 imagery (%d)" % fell_back)
 	var space := root.get_world_3d().direct_space_state
 	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(Vector3(3, 2000, 4), Vector3(3, -2000, 4)))
 	check(not hit.is_empty() and absf((hit["position"] as Vector3).y - 500.0) < 0.05, "ray hits the detail ground")
@@ -515,6 +544,134 @@ func _test_streamer_detail_and_collision() -> void:
 	await process_frame
 	_remove_tree(dir)
 	DirAccess.remove_absolute(_splat_test_path)
+
+
+func _test_imagery_detail_config() -> void:
+	var cfg := TerrainConfig.new()
+	check(not cfg.has_imagery_detail(), "no sharp imagery by default")
+	var w := Geo.merc_x_to_lon(Geo.tile_west(15, 5717))
+	var e := Geo.merc_x_to_lon(Geo.tile_west(15, 5718))
+	var n := Geo.merc_y_to_lat(Geo.tile_north(15, 13083))
+	var s := Geo.merc_y_to_lat(Geo.tile_north(15, 13084))
+	var dir := "user://test_img_meta_%d" % Time.get_ticks_usec()
+	DirAccess.make_dir_recursive_absolute(dir)
+	var f := FileAccess.open(dir + "/tiles.json", FileAccess.WRITE)
+	f.store_string(JSON.stringify({"format": "jpg", "bounds": [w, s, e, n], "minzoom": 16, "maxzoom": 18}))
+	f.close()
+	cfg.apply_cmdline(PackedStringArray(["--imagery-detail-url=" + dir + "/{z}/{x}/{y}.jpg"]))
+	check(cfg.has_imagery_detail() and cfg.imagery_detail_min_zoom == 16 and cfg.imagery_detail_max_zoom == 18,
+			"sharp imagery tiles.json read")
+	var inside := Geo.make_key(19, 5717 * 16 + 7, 13083 * 16 + 9)
+	var outside := Geo.make_key(19, 5718 * 16 + 1, 13083 * 16 + 9)
+	var src := cfg.imagery_source(inside)
+	check(src["layer"] == TerrainStreamer.LAYER_IMAGERY_DETAIL and Geo.key_z(src["key"]) == 18
+			and is_equal_approx((src["rect"] as Vector3).z, 0.5), "z19 inside: half of a z18 sharp tile")
+	src = cfg.imagery_source(inside, true)
+	check(src["layer"] == TerrainStreamer.LAYER_IMAGERY and Geo.key_z(src["key"]) == cfg.imagery_max_zoom,
+			"fallback: base imagery at its own deepest zoom")
+	check(cfg.imagery_source(outside)["layer"] == TerrainStreamer.LAYER_IMAGERY, "outside: base imagery")
+	check(cfg.imagery_source(Geo.make_key(15, 5717, 13083))["layer"] == TerrainStreamer.LAYER_IMAGERY,
+			"above min zoom: base imagery")
+	cfg.apply_cmdline(PackedStringArray(["--no-imagery-detail"]))
+	check(not cfg.has_imagery_detail(), "--no-imagery-detail")
+	var cfg2 := TerrainConfig.new()
+	cfg2.imagery_detail_url = "res://none_here/{z}/{x}/{y}.jpg"
+	cfg2._validate()
+	check(not cfg2.has_imagery_detail(), "no tiles.json: sharp imagery off")
+	DirAccess.remove_absolute(dir + "/tiles.json")
+	DirAccess.remove_absolute(dir)
+	# The shipped config: shadows on, the Redlands world folder and NAIP tiles next to the project.
+	var shipped := TerrainConfig.load_from("res://terrain_config.cfg")
+	check(shipped.shadows and shipped.world_path.ends_with("redlands_downtown")
+			and shipped.imagery_detail_url == "res://naip_tiles/{z}/{x}/{y}.jpg", "shipped config: world, NAIP, shadows")
+	check(shipped.world_file().ends_with("/data/worlds/redlands_downtown/airspace.json")
+			and not shipped.world_file().contains(".."), "world path resolved beside the project (%s)" % shipped.world_file())
+	shipped.apply_cmdline(PackedStringArray(["--no-world", "--no-shadows"]))
+	check(shipped.world_file().is_empty() and not shipped.shadows, "--no-world --no-shadows")
+	shipped.apply_cmdline(PackedStringArray(["--world=/tmp/w/airspace.json"]))
+	check(shipped.world_file() == "/tmp/w/airspace.json", "--world= with a file")
+
+
+## A small airspace.json as scripts/osm_to_world.py writes it.
+func _airspace_dict() -> Dictionary:
+	return {
+		"name": "test_town", "origin": {"lat": 34.0556, "lon": -117.1825}, "bounds": [-200, -150, 200, 150],
+		"ceiling_m": 120.0,
+		"buildings": [
+			{"osm_id": 12345, "polygon": [[0, 0], [20, 0], [20, 10], [0, 10], [0, 0]], "height": 15.0,
+				"min_height": 0.0, "kind": "yes", "height_source": "levels"},
+			{"osm_id": -77, "polygon": [[50, 50], [60, 50], [60, 60], [50, 50]], "height": 30.0, "min_height": 12.0,
+				"kind": "yes", "height_source": "tag"},
+		],
+		"no_fly": [{"osm_id": 9, "polygon": [[-100, -100], [-80, -100], [-80, -80], [-100, -100]], "reason": "prison",
+			"floor": 0.0, "ceiling": 1e9}],
+		"roads": [],
+		"hubs": [{"name": "north", "x": 10.0, "y": 100.0, "pads": 4, "pad_spacing_m": 8.0, "elevation": 0.0},
+			{"name": "roof", "x": -50.0, "y": 0.0, "pads": 3, "pad_spacing_m": 6.0, "elevation": 20.0}],
+	}
+
+
+func _test_world_messages() -> void:
+	var msgs := SwarmLink.world_messages(_airspace_dict())
+	var h: Dictionary = msgs[0]
+	var b: Dictionary = msgs[1]
+	check(h["type"] == "hello" and h["mode"] == "world" and h["world"] == "test_town"
+			and is_equal_approx(float(h["origin"]["lat"]), 34.0556), "world hello")
+	check((h["no_fly"] as Array).size() == 1 and is_equal_approx(float(h["no_fly"][0]["ceiling"]), 120.0)
+			and (h["no_fly"][0]["polygon"] as Array).size() == 3, "no-fly: open ring, capped at the ceiling")
+	var pads: Array = h["hubs"][0]["pads"]
+	check(pads.size() == 4 and is_equal_approx(float(pads[0][0]), 6.0) and is_equal_approx(float(pads[0][1]), 96.0)
+			and is_equal_approx(float(pads[3][0]), 14.0) and is_equal_approx(float(pads[3][1]), 104.0),
+			"hub pads as Hub.pad_positions (%s)" % str(pads))
+	var pads3: Array = h["hubs"][1]["pads"]
+	check(pads3.size() == 3 and is_equal_approx(float(pads3[2][0]), -53.0) and is_equal_approx(float(pads3[2][1]), 3.0)
+			and is_equal_approx(float(h["hubs"][1]["z"]), 20.0), "3 pads in a 2 x 2 grid, rooftop height (%s)" % str(pads3))
+	var bl: Array = b["b"]
+	check(b["type"] == "buildings" and bl.size() == 2 and (bl[0]["ring"] as Array).size() == 4
+			and is_equal_approx(float(bl[0]["top"]), 15.0) and is_equal_approx(float(bl[1]["base"]), 12.0)
+			and bl[1]["src"] == "tag", "buildings message from the airspace")
+	# Gazebo's shade, (osm_id * 2654435761) % 1000 in Python: 12345 -> 545, -77 -> 403.
+	var g := SwarmLayers.gazebo_shade(12345)
+	check(is_equal_approx(g.r, 0.55 + 0.25 * 0.545) and is_equal_approx(g.b, g.r * 0.92), "Gazebo grey for 12345")
+	check(is_equal_approx(SwarmLayers.gazebo_shade(-77).r, 0.55 + 0.25 * 0.403), "Gazebo grey for a negative id")
+	check(SwarmLink.open_ring([[1, 2], [3, 4]]).size() == 2, "open ring stays open")
+
+
+func _test_orbit_math() -> void:
+	var t := Vector3(100, 400, -50)
+	var p := FlyCamera.orbit_position(t, 200.0, 0.0, PI / 6.0)
+	check(p.is_equal_approx(t + Vector3(0, 100, 200.0 * cos(PI / 6.0))), "orbit heading 0: south of the target")
+	p = FlyCamera.orbit_position(t, 200.0, PI / 2.0, 0.0)
+	check(p.is_equal_approx(t + Vector3(200, 0, 0)), "orbit heading 90: east of the target")
+	var cam := FlyCamera.new()
+	root.add_child(cam)
+	await process_frame
+	cam.orbit_from(Vector3(130, 440, -10), t)
+	check(cam.orbiting and is_equal_approx(cam.orbit_distance, Vector3(30, 40, 40).length())
+			and cam.global_position.is_equal_approx(Vector3(130, 440, -10)), "orbit_from keeps the camera where it is")
+	check((-cam.global_transform.basis.z).is_equal_approx((t - cam.global_position).normalized()), "orbit looks at the target")
+	cam.stop_orbit()
+	check(not cam.orbiting, "orbit stops")
+	cam.queue_free()
+
+
+## SwarmLink.load_world on a file: hello and buildings arrive, as from a feed.
+func _test_world_file_load() -> void:
+	var path := "user://test_world_%d.json" % Time.get_ticks_usec()
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string(JSON.stringify(_airspace_dict()))
+	f.close()
+	var link := SwarmLink.new()
+	root.add_child(link)
+	var got := []
+	link.hello_received.connect(func(m: Dictionary) -> void: got.append(m["type"]))
+	link.buildings_received.connect(func(m: Dictionary) -> void: got.append(m["type"]))
+	check(not link.load_world("user://no_such_world.json") and got.is_empty(), "missing world file: nothing happens")
+	check(link.load_world(path) and got == ["hello", "buildings"], "world file emits hello then buildings")
+	check((link.buildings["b"] as Array).size() == 2 and link.state_text() == "world file, no feed",
+			"buildings kept; state says no feed (%s)" % link.state_text())
+	link.queue_free()
+	DirAccess.remove_absolute(path)
 
 
 func _write_tile(root_dir: String, key: int, bytes: PackedByteArray) -> void:

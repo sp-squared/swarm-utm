@@ -9,7 +9,9 @@ extends Node3D
 ##
 ## Elevation comes from elevation_url, or from the detail source (1 m tiles)
 ## inside its bounds. Tiles deeper than a source's deepest zoom are cut out of
-## that zoom's tile, for elevation and imagery alike. Visible tiles within
+## that zoom's tile, for elevation and imagery alike. Imagery likewise comes
+## from the sharp imagery_detail tiles (NAIP, 0.5 m) inside their bounds and
+## from imagery_url elsewhere or where a sharp tile is missing. Visible tiles within
 ## collision_radius_m of the camera get height-map collision (StaticBody3D).
 
 signal tile_ready(key: int)
@@ -17,6 +19,7 @@ signal tile_ready(key: int)
 const LAYER_ELEVATION := "elevation"
 const LAYER_IMAGERY := "imagery"
 const LAYER_DETAIL := "elevation_detail"
+const LAYER_IMAGERY_DETAIL := "imagery_detail"
 ## Collision bodies created per streaming pass (spreads the cost).
 const COLLIDERS_PER_PASS := 16
 
@@ -53,6 +56,8 @@ var stats := {
 	"detail_missing": 0,
 	"colliders": 0,
 	"imagery_tiles": 0,
+	"visible_imagery_detail": 0,
+	"imagery_detail_missing": 0,
 }
 
 var _shader: Shader = preload("res://shaders/terrain.gdshader")
@@ -66,7 +71,7 @@ var _tasks := {} ## token -> WorkerThreadPool task id
 var _next_token := 0
 ## Fetch id (layer:src_key) -> {entry key: true} waiting on that source tile.
 var _waiting := {}
-## Imagery source key -> ImageryTile, shared by the tiles cut out of it.
+## Imagery "layer:source key" -> ImageryTile, shared by the tiles cut out of it.
 var _imagery := {}
 ## Entry key -> StaticBody3D for tiles with collision.
 var _colliders := {}
@@ -92,7 +97,10 @@ class TileEntry:
 	var use_base := false
 	var from_detail := false
 	var img_key := -1
+	var img_layer := ""
 	var img_rect := Vector3(0.0, 0.0, 1.0)
+	## Set when this tile's sharp imagery turned out missing: use imagery_url.
+	var img_use_base := false
 
 
 class ImageryTile:
@@ -109,13 +117,20 @@ func setup(p_config: TerrainConfig, p_camera: Node3D) -> void:
 	fetcher.name = "TileFetcher"
 	add_child(fetcher)
 	var templates := {LAYER_ELEVATION: config.elevation_url, LAYER_IMAGERY: config.imagery_url,
-		LAYER_DETAIL: config.detail_url if config.has_detail() else ""}
+		LAYER_DETAIL: config.detail_url if config.has_detail() else "",
+		LAYER_IMAGERY_DETAIL: config.imagery_detail_url if config.has_imagery_detail() else ""}
 	if config.has_detail():
 		print("Terrain detail: %s, zoom %d-%d (meshes to %d)" % [config.detail_url, config.detail_min_zoom,
 				config.detail_max_zoom, config.detail_mesh_max_zoom])
 	elif not config.detail_url.is_empty():
 		print("Terrain detail: no tiles.json for %s (build them with scripts/build_dem_tiles.py); using elevation_url only."
 				% config.detail_url)
+	if config.has_imagery_detail():
+		print("Imagery detail: %s, zoom %d-%d" % [config.imagery_detail_url, config.imagery_detail_min_zoom,
+				config.imagery_detail_max_zoom])
+	elif not config.imagery_detail_url.is_empty():
+		print("Imagery detail: no tiles.json for %s (build them with scripts/build_naip_tiles.py); using imagery_url only."
+				% config.imagery_detail_url)
 	fetcher.setup(cache, templates, config.max_concurrent_requests, config.user_agent, config.offline,
 			config.resolve_proxy())
 	fetcher.fetched.connect(_on_fetched)
@@ -286,23 +301,42 @@ func _apply_visibility(wanted: Dictionary, cam: Vector3) -> void:
 
 
 func _ensure_imagery(e: TileEntry, cam: Vector3) -> void:
-	if config.imagery_url.is_empty():
+	if config.imagery_url.is_empty() and not config.has_imagery_detail():
 		return
 	if e.img_key < 0:
-		var win := Geo.ancestor_window(e.key, config.imagery_max_zoom)
-		e.img_key = win[0]
-		e.img_rect = Vector3(win[1], win[2], win[3])
-	var tile: ImageryTile = _imagery.get(e.img_key)
+		var src := config.imagery_source(e.key, e.img_use_base)
+		if src["layer"] == LAYER_IMAGERY and config.imagery_url.is_empty():
+			return
+		e.img_layer = src["layer"]
+		e.img_key = src["key"]
+		e.img_rect = src["rect"]
+	var id := _img_id(e.img_layer, e.img_key)
+	var tile: ImageryTile = _imagery.get(id)
 	if tile == null:
 		tile = ImageryTile.new()
-		_imagery[e.img_key] = tile
+		_imagery[id] = tile
 	match tile.state:
 		State.READY:
 			_apply_texture(e)
+		State.FAILED:
+			if e.img_layer == LAYER_IMAGERY_DETAIL:
+				_imagery_fallback(e)
 		State.NONE, State.REQUESTED:
 			tile.state = State.REQUESTED
 			var dist := TileQuadtree.distance_to_tile(frame, e.key, cam, _height_range(e.key))
-			fetcher.request(LAYER_IMAGERY, e.img_key, _priority(e.key, dist) + 1.0)
+			fetcher.request(e.img_layer, e.img_key, _priority(e.key, dist) + 1.0)
+
+
+static func _img_id(layer: String, key: int) -> String:
+	return layer + ":" + str(key)
+
+
+## No sharp tile here: this tile uses imagery_url from now on (picked up on
+## the next streaming pass).
+func _imagery_fallback(e: TileEntry) -> void:
+	e.img_use_base = true
+	e.img_key = -1
+	_update_timer = 0.0
 
 
 func _evict() -> void:
@@ -340,10 +374,13 @@ func _evict() -> void:
 		# Drop imagery no remaining tile uses (in flight ones stay until done).
 		var used := {}
 		for key: int in _entries:
-			used[(_entries[key] as TileEntry).img_key] = true
-		for img_key: int in _imagery.keys():
-			if not used.has(img_key) and (_imagery[img_key] as ImageryTile).state != State.REQUESTED:
-				_imagery.erase(img_key)
+			var en: TileEntry = _entries[key]
+			used[_img_id(en.img_layer, en.img_key)] = true
+		for id: String in _imagery.keys():
+			var tile: ImageryTile = _imagery[id]
+			# Missing sharp tiles stay known as missing, so they are not asked for again.
+			if not used.has(id) and tile.state != State.REQUESTED and tile.state != State.FAILED:
+				_imagery.erase(id)
 		for id: String in _waiting.keys():
 			var waiting: Dictionary = _waiting[id]
 			for key: int in waiting.keys():
@@ -354,21 +391,20 @@ func _evict() -> void:
 
 
 func _on_fetched(layer: String, key: int, bytes: PackedByteArray, _from_cache: bool) -> void:
-	if layer == LAYER_IMAGERY:
-		var tile: ImageryTile = _imagery.get(key)
+	if layer == LAYER_IMAGERY or layer == LAYER_IMAGERY_DETAIL:
+		var tile: ImageryTile = _imagery.get(_img_id(layer, key))
 		if tile == null:
 			return
 		var img := TileMeshBuilder.decode_image(bytes)
 		if img == null:
-			tile.state = State.FAILED
-			stats["imagery_failed"] += 1
+			_on_failed(layer, key, -1)
 			return
 		img.generate_mipmaps()
 		tile.texture = ImageTexture.create_from_image(img)
 		tile.state = State.READY
 		for k: int in _entries:
 			var e: TileEntry = _entries[k]
-			if e.img_key == key:
+			if e.img_key == key and e.img_layer == layer:
 				_apply_texture(e)
 		return
 	# Elevation (base or detail): build every tile waiting on this source tile.
@@ -383,11 +419,19 @@ func _on_fetched(layer: String, key: int, bytes: PackedByteArray, _from_cache: b
 
 
 func _on_failed(layer: String, key: int, code: int) -> void:
-	if layer == LAYER_IMAGERY:
-		var tile: ImageryTile = _imagery.get(key)
+	if layer == LAYER_IMAGERY or layer == LAYER_IMAGERY_DETAIL:
+		var tile: ImageryTile = _imagery.get(_img_id(layer, key))
 		if tile != null:
 			tile.state = State.FAILED
-		stats["imagery_failed"] += 1
+		if layer == LAYER_IMAGERY:
+			stats["imagery_failed"] += 1
+			return
+		# No sharp tile here (outside the area you built): use imagery_url.
+		stats["imagery_detail_missing"] += 1
+		for k: int in _entries:
+			var e: TileEntry = _entries[k]
+			if e.img_key == key and e.img_layer == layer:
+				_imagery_fallback(e)
 		return
 	for e in _take_waiting(layer, key):
 		if layer == LAYER_DETAIL:
@@ -480,7 +524,7 @@ func _create_node(e: TileEntry, r: Dictionary) -> void:
 func _apply_texture(e: TileEntry) -> void:
 	if e.material == null or e.img_key < 0:
 		return
-	var tile: ImageryTile = _imagery.get(e.img_key)
+	var tile: ImageryTile = _imagery.get(_img_id(e.img_layer, e.img_key))
 	if tile == null or tile.texture == null:
 		return
 	if e.material.get_shader_parameter("albedo_tex") == tile.texture:
@@ -531,6 +575,14 @@ func _update_stats() -> void:
 		if (_entries[key] as TileEntry).from_detail:
 			detail += 1
 	stats["visible_detail"] = detail
+	var sharp := 0
+	for key: int in _visible:
+		var en: TileEntry = _entries[key]
+		if en.img_layer == LAYER_IMAGERY_DETAIL and en.material != null \
+				and _imagery.has(_img_id(en.img_layer, en.img_key)) \
+				and (_imagery[_img_id(en.img_layer, en.img_key)] as ImageryTile).state == State.READY:
+			sharp += 1
+	stats["visible_imagery_detail"] = sharp
 	stats["colliders"] = _colliders.size()
 	stats["imagery_tiles"] = _imagery.size()
 

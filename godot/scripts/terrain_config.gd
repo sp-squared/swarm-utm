@@ -52,6 +52,20 @@ var detail_bounds := ""
 ## Parsed detail bounds in Mercator meters [w, s, e, n], empty when off.
 var detail_merc := PackedFloat64Array()
 
+## Optional sharp imagery (e.g. 0.5 m NAIP tiles from scripts/build_naip_tiles.py)
+## used inside its bounds from imagery_detail_min_zoom down, with imagery_url
+## everywhere else and wherever a tile is missing. Bounds and zooms come from
+## tiles.json beside a local url.
+var imagery_detail_url := ""
+var imagery_detail_min_zoom := 16
+var imagery_detail_max_zoom := 18
+var imagery_detail_bounds := ""
+var imagery_detail_merc := PackedFloat64Array()
+
+## Sun shadows (buildings on the ground, as in Gazebo) out to this distance.
+var shadows := true
+var shadow_distance_m := 2000.0
+
 ## Height-map collision for the ground near the camera.
 var collision_enabled := true
 var collision_radius_m := 600.0
@@ -69,6 +83,10 @@ var offline := false
 var swarm_enabled := false
 var swarm_url := "ws://127.0.0.1:8765"
 var drone_span_m := 6.0
+## swarm-utm world folder (or its airspace.json) whose buildings, hubs and
+## no-fly volumes are drawn without a live feed. Relative paths start at the
+## Godot project folder. A feed that connects replaces it.
+var world_path := ""
 
 const _FIELDS := {
 	"location": ["location_name:name", "center_lat", "center_lon", "start_altitude_m", "start_offset_south_m"],
@@ -79,11 +97,14 @@ const _FIELDS := {
 		"user_agent"],
 	"detail": ["detail_url:url", "detail_min_zoom:min_zoom", "detail_max_zoom:max_zoom",
 		"detail_mesh_max_zoom:mesh_max_zoom", "detail_bounds:bounds"],
+	"imagery_detail": ["imagery_detail_url:url", "imagery_detail_min_zoom:min_zoom",
+		"imagery_detail_max_zoom:max_zoom", "imagery_detail_bounds:bounds"],
+	"lighting": ["shadows", "shadow_distance_m"],
 	"collision": ["collision_enabled:enabled", "collision_radius_m:radius_m", "collision_layer:layer"],
 	"splats": ["splats:items"],
 	"cache": ["cache_enabled:enabled", "cache_dir:dir"],
 	"network": ["https_proxy", "use_env_proxy"],
-	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m"],
+	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m", "world_path:world"],
 }
 
 
@@ -110,10 +131,22 @@ static func load_from(path: String) -> TerrainConfig:
 ## Overrides from user arguments, for example: --lat=34.05 --lon=-117.18 --max-zoom=14 --offline --no-imagery
 ## --imagery-url=... --elevation-url=... --cache-dir=... --lod-factor=... --debug-lod
 ## --swarm[=ws://host:port] --drone-span=6 --no-detail --detail-url=... --no-collision
-## --splat=path@lat,lon[,height_m] (repeatable) --no-splats
+## --splat=path@lat,lon[,height_m] (repeatable) --no-splats --no-imagery-detail --imagery-detail-url=...
+## --world=path (folder or airspace.json) --no-world --no-shadows
 func apply_cmdline(args: PackedStringArray) -> void:
 	for arg in args:
-		if arg == "--no-detail":
+		if arg == "--no-imagery-detail":
+			imagery_detail_url = ""
+		elif arg.begins_with("--imagery-detail-url="):
+			imagery_detail_url = arg.trim_prefix("--imagery-detail-url=")
+			imagery_detail_bounds = ""
+		elif arg == "--no-world":
+			world_path = ""
+		elif arg.begins_with("--world="):
+			world_path = arg.trim_prefix("--world=")
+		elif arg == "--no-shadows":
+			shadows = false
+		elif arg == "--no-detail":
 			detail_url = ""
 		elif arg.begins_with("--detail-url="):
 			detail_url = arg.trim_prefix("--detail-url=")
@@ -189,6 +222,8 @@ func _validate() -> void:
 	detail_mesh_max_zoom = clampi(detail_mesh_max_zoom, detail_max_zoom, 22)
 	collision_radius_m = maxf(collision_radius_m, 0.0)
 	_resolve_detail()
+	_resolve_imagery_detail()
+	shadow_distance_m = maxf(shadow_distance_m, 10.0)
 	mesh_segments = clampi(mesh_segments, 2, 255)
 	max_concurrent_requests = clampi(max_concurrent_requests, 1, 32)
 	meshes_per_frame = maxi(meshes_per_frame, 1)
@@ -243,20 +278,77 @@ func _resolve_detail() -> void:
 			detail_min_zoom = maxi(int(meta.get("minzoom", detail_min_zoom)), root_zoom)
 			detail_max_zoom = maxi(int(meta.get("maxzoom", detail_max_zoom)), detail_min_zoom)
 			detail_mesh_max_zoom = maxi(detail_mesh_max_zoom, detail_max_zoom)
+	detail_merc = parse_bounds_merc(bounds, "detail")
+
+
+## Same as _resolve_detail, for the sharp imagery tiles.
+func _resolve_imagery_detail() -> void:
+	imagery_detail_merc = PackedFloat64Array()
+	if imagery_detail_url.is_empty():
+		return
+	var bounds := imagery_detail_bounds.strip_edges()
+	if bounds.is_empty() and is_local_url(imagery_detail_url):
+		var meta := read_tiles_json(imagery_detail_url)
+		if meta.get("bounds") is Array:
+			var b: Array = meta["bounds"]
+			bounds = ",".join(b.map(func(v: Variant) -> String: return str(v)))
+			if meta.get("minzoom") != null:
+				imagery_detail_min_zoom = int(meta["minzoom"])
+			if meta.get("maxzoom") != null:
+				imagery_detail_max_zoom = int(meta["maxzoom"])
+	imagery_detail_min_zoom = clampi(imagery_detail_min_zoom, 0, 22)
+	imagery_detail_max_zoom = clampi(imagery_detail_max_zoom, imagery_detail_min_zoom, 22)
+	imagery_detail_merc = parse_bounds_merc(bounds, "imagery_detail")
+
+
+## "west,south,east,north" degrees -> Mercator meters [w, s, e, n], or empty.
+static func parse_bounds_merc(bounds: String, what: String) -> PackedFloat64Array:
 	var parts := bounds.split(",", false)
 	if parts.size() != 4:
 		if not bounds.is_empty():
-			push_warning("TerrainConfig: detail bounds \"%s\" are not west,south,east,north" % bounds)
-		return
+			push_warning("TerrainConfig: %s bounds \"%s\" are not west,south,east,north" % [what, bounds])
+		return PackedFloat64Array()
 	var w := parts[0].to_float()
 	var s := parts[1].to_float()
 	var e := parts[2].to_float()
 	var n := parts[3].to_float()
 	if not (w < e and s < n):
-		push_warning("TerrainConfig: bad detail bounds %s" % bounds)
-		return
-	detail_merc = PackedFloat64Array([Geo.lon_to_merc_x(w), Geo.lat_to_merc_y(s), Geo.lon_to_merc_x(e),
+		push_warning("TerrainConfig: bad %s bounds %s" % [what, bounds])
+		return PackedFloat64Array()
+	return PackedFloat64Array([Geo.lon_to_merc_x(w), Geo.lat_to_merc_y(s), Geo.lon_to_merc_x(e),
 			Geo.lat_to_merc_y(n)])
+
+
+func has_imagery_detail() -> bool:
+	return not imagery_detail_url.is_empty() and imagery_detail_merc.size() == 4
+
+
+## Where a tile's imagery comes from: {layer, key, rect (u0, v0, span)}.
+## The sharp tiles inside their bounds from imagery_detail_min_zoom down
+## (unless use_base, set after a sharp tile turned out missing), imagery_url
+## otherwise. Tiles deeper than the source are cut out of its deepest tile.
+func imagery_source(key: int, use_base: bool = false) -> Dictionary:
+	var z := Geo.key_z(key)
+	var layer := TerrainStreamer.LAYER_IMAGERY
+	var src_z := mini(z, imagery_max_zoom)
+	if not use_base and has_imagery_detail() and z >= imagery_detail_min_zoom \
+			and tile_in_bounds(key, imagery_detail_merc):
+		layer = TerrainStreamer.LAYER_IMAGERY_DETAIL
+		src_z = mini(z, imagery_detail_max_zoom)
+	var win := Geo.ancestor_window(key, src_z)
+	return {"layer": layer, "key": win[0], "rect": Vector3(win[1], win[2], win[3])}
+
+
+## The world's airspace.json as an absolute (or res://) path, or "".
+func world_file() -> String:
+	var p := world_path.strip_edges()
+	if p.is_empty():
+		return ""
+	if not p.ends_with(".json"):
+		p = p.path_join("airspace.json")
+	if not is_local_url(p):
+		p = ProjectSettings.globalize_path("res://").path_join(p)
+	return p.simplify_path()
 
 
 ## tiles.json in the folder above "{z}" of a local tile template, or {}.
@@ -271,15 +363,20 @@ static func read_tiles_json(template: String) -> Dictionary:
 
 ## True when the tile overlaps the detail bounds (more than touching an edge).
 func tile_in_detail(key: int) -> bool:
-	if detail_merc.size() != 4:
+	return tile_in_bounds(key, detail_merc)
+
+
+## True when the tile overlaps merc bounds [w, s, e, n] (more than touching an edge).
+static func tile_in_bounds(key: int, merc: PackedFloat64Array) -> bool:
+	if merc.size() != 4:
 		return false
 	var z := Geo.key_z(key)
 	var w := Geo.tile_west(z, Geo.key_x(key))
 	var n := Geo.tile_north(z, Geo.key_y(key))
 	var size := Geo.tile_size_merc(z)
 	var eps := size * 1e-4 # rounding in tiles.json bounds must not pull in neighbours
-	return w + size > detail_merc[0] + eps and w < detail_merc[2] - eps \
-			and n > detail_merc[1] + eps and n - size < detail_merc[3] - eps
+	return w + size > merc[0] + eps and w < merc[2] - eps \
+			and n > merc[1] + eps and n - size < merc[3] - eps
 
 
 ## Deepest mesh zoom for this tile's area.

@@ -42,6 +42,7 @@ Tiles appear within a few seconds on a normal connection.
 | Shift | 5x faster |
 | Mouse wheel | Change speed |
 | Esc | Release the mouse |
+| K | Orbit the ground point in the middle of the screen (wheel zooms, right mouse turns; a move key or K flies on) |
 
 Speed follows your height above the ground, so crossing the valley from
 10 km up is fast and street level is slow. The camera never goes below the
@@ -58,6 +59,8 @@ The most useful settings:
 | `max_zoom` | 15 | Finest elevation level outside the detail area (z15 is about 1 km per tile here) |
 | `[detail] url` | `res://dem_tiles/{z}/{x}/{y}.png` | 1 m tiles from `scripts/build_dem_tiles.py`; off when the folder is missing |
 | `[detail] mesh_max_zoom` | 19 | Finest mesh inside the detail area (about 1 m between vertices) |
+| `[imagery_detail] url` | `res://naip_tiles/{z}/{x}/{y}.jpg` | 0.5 m NAIP tiles from scripts/build_naip_tiles.py, used inside their bounds; off without the folder |
+| `[lighting] shadows`, `shadow_distance_m` | true, 2000 | Sun shadows (buildings on the ground) |
 | `[collision] enabled`, `radius_m` | true, 600 | Height-map collision on the drawn ground near the camera |
 | `[splats] items` | `[]` | Gaussian splats placed by lat/lon (GDGS plugin, see docs/godot.md) |
 | `lod_factor` | 2.0 | Higher = more detail and more tiles |
@@ -69,6 +72,7 @@ The most useful settings:
 | `cache_enabled`, `dir` | true, `user://tile_cache` | Disk cache |
 | `[swarm] enabled`, `url` | true, `ws://127.0.0.1:8765` | Twin feed (see docs/godot.md) |
 | `drone_span_m` | 6.0 | Drawn drone size (0.75 is a real x500) |
+| `[swarm] world` | `../data/worlds/redlands_downtown` | World folder whose buildings, hubs and no-fly volumes show without a feed |
 
 Command-line overrides (put them after `--`):
 
@@ -77,6 +81,8 @@ godot --path . -- --lat=34.0556 --lon=-117.1825 --max-zoom=14 --lod-factor=2.5 -
 godot --path . -- --no-detail --no-collision          # AWS tiles only, no collision
 godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   # a Gaussian splat on the ground
 godot --path . -- --detail-url=C:/tiles/{z}/{x}/{y}.png
+godot --path . -- --world=../data/worlds/mini_town     # another world's buildings, no feed
+godot --path . -- --no-world --no-imagery-detail --no-shadows
 ```
 
 `--offline` uses only tiles already in the cache. `--elevation-url=` and
@@ -178,7 +184,9 @@ say nothing about GPU cost; run the benchmark without `--headless` for that.
   United States it is built mostly from USGS 3DEP. Attribution is required;
   see `ATTRIBUTION.md`. The HUD shows a short credit line.
 - **Imagery**: USGS National Map "Imagery Only" tiles, public domain, no key.
-  Turn it off with `imagery_url=""`.
+  Turn it off with `imagery_url=""`. Optional sharper NAIP tiles (0.5 m) from
+  `scripts/build_naip_tiles.py`, also public domain.
+- **Buildings**: OpenStreetMap (ODbL), from the world folder or the feed.
 
 Please keep the request rate modest (the default is 6 at once) and keep the
 cache on so tiles are fetched once. Do not point the project at tile servers
@@ -193,8 +201,8 @@ community tile servers).
 - One local scale (cos of the center latitude) for the whole scene: exact
   at the center, under 0.5% off across 40 km. Fine for a city; not for a
   state.
-- Imagery stops at z16 (about 2 m per pixel); finer tiles reuse part of
-  their z16 imagery tile.
+- Imagery stops at z16 (about 2 m per pixel) outside the NAIP tile area;
+  finer tiles reuse part of their z16 imagery tile.
 - Collision covers the drawn level of detail, so far from the camera it is
   as coarse as the mesh. Drones in the twin feed don't collide: their
   positions come from the sim.

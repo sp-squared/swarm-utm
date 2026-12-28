@@ -180,7 +180,10 @@ func _on_hello(msg: Dictionary) -> void:
 		(_drones[id] as Drone).node.queue_free()
 	_drones.clear()
 	_static_dirty = true
-	_push_event("Connected to %s (%s)" % [world_name, mode])
+	if mode == "world":
+		_push_event("Showing %s from its world folder (no feed yet)" % world_name)
+	else:
+		_push_event("Connected to %s (%s)" % [world_name, mode])
 
 
 func _on_clock(msg: Dictionary) -> void:
