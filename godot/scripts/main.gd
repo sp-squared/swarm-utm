@@ -7,6 +7,7 @@ extends Node3D
 ##   godot --headless --path . -- --swarm --swarm-test=20   (connect, exercise, report, quit)
 ##   --swarm-seek=T starts a replay at sim time T; --swarm-follow=ID chases a drone;
 ##   --swarm-gis=hot,exposure,los,corridor,rings switches GIS layers on at start
+##   godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   (Gaussian splat on the ground)
 
 @onready var streamer: TerrainStreamer = $TerrainStreamer
 @onready var camera: FlyCamera = $FlyCamera
@@ -42,6 +43,9 @@ var _swarm_seek := -1.0
 var _swarm_follow := -1
 ## GIS layers to switch on at start, e.g. "hot,exposure,los,corridor,rings" or "traffic_s".
 var _swarm_gis := ""
+
+# Gaussian splats on the terrain (terrain_config.cfg [splats], --splat=).
+var splats: Array[GeoSplat] = []
 
 # Screenshot state.
 var _shot_path := ""
@@ -88,6 +92,14 @@ func _ready() -> void:
 		elif arg.begins_with("--look="):
 			_camera_from_args = true
 			camera.look_from(camera.global_position, _parse_vec3(arg.get_slice("=", 1), Vector3.ZERO))
+	for spec: Dictionary in config.splats:
+		var gs := GeoSplat.new()
+		gs.name = "GeoSplat_%d" % splats.size()
+		gs.spec = spec
+		gs.streamer = streamer
+		add_child(gs)
+		splats.append(gs)
+	hud.splats = splats
 	if _bench:
 		_start_benchmark()
 	if config.swarm_enabled:

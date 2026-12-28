@@ -59,6 +59,7 @@ The most useful settings:
 | `[detail] url` | `res://dem_tiles/{z}/{x}/{y}.png` | 1 m tiles from `scripts/build_dem_tiles.py`; off when the folder is missing |
 | `[detail] mesh_max_zoom` | 19 | Finest mesh inside the detail area (about 1 m between vertices) |
 | `[collision] enabled`, `radius_m` | true, 600 | Height-map collision on the drawn ground near the camera |
+| `[splats] items` | `[]` | Gaussian splats placed by lat/lon (GDGS plugin, see docs/godot.md) |
 | `lod_factor` | 2.0 | Higher = more detail and more tiles |
 | `mesh_segments` | 64 | Grid cells per tile edge |
 | `view_radius_m` | 40000 | How far around the camera to load |
@@ -74,6 +75,7 @@ Command-line overrides (put them after `--`):
 ```
 godot --path . -- --lat=34.0556 --lon=-117.1825 --max-zoom=14 --lod-factor=2.5 --no-imagery --debug-lod --offline
 godot --path . -- --no-detail --no-collision          # AWS tiles only, no collision
+godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   # a Gaussian splat on the ground
 godot --path . -- --detail-url=C:/tiles/{z}/{x}/{y}.png
 ```
 
@@ -148,7 +150,7 @@ tests/run_tests.gd          Offline unit tests
 
 ```
 # Offline unit tests (tile math, decoding, meshes, LOD selection, cache, config, swarm frames,
-# 1 m detail with fallback, shared imagery, collision)
+# 1 m detail with fallback, shared imagery, collision, splat loading and placement)
 godot --headless --path . --import
 godot --headless --path . -s res://tests/run_tests.gd
 

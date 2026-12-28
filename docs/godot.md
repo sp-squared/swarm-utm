@@ -121,6 +121,44 @@ their tiles. So a `RigidBody3D`, `CharacterBody3D` or `VehicleBody3D` dropped in
 and `PhysicsDirectSpaceState3D.intersect_ray` gives ground hits. Drones from the twin feed are drawn where the sim
 puts them and don't collide. `--no-collision` switches it off.
 
+## Gaussian splats
+
+Splat captures (photogrammetry-style 3D Gaussian Splatting: Postshot, Polycam, Luma, nerfstudio, gsplat, ...) can stand
+on the terrain beside the drones and buildings. Rendering is the GDGS plugin (ReconWorldLab, MIT, v3.3.0), vendored in
+`godot/addons/gdgs` and enabled in `project.godot`; `godot/scripts/geo_splat.gd` places each splat at a lat/lon.
+
+```bash
+python scripts/make_demo_splat.py           # a 60k-gaussian test tree: godot/splats/demo_tree.ply
+godot --path godot -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810            # path@lat,lon[,height_m]
+```
+
+Or list them in `godot/terrain_config.cfg`:
+
+```ini
+[splats]
+items=[{"path": "res://splats/demo_tree.ply", "lat": 34.0550, "lon": -117.1810},
+       {"path": "res://splats/plaza.ply", "lat": 34.0561, "lon": -117.1822, "up": "colmap", "heading_deg": 35.0, "scale": 1.0}]
+```
+
+* **Files**: `.ply`, `.compressed.ply`, `.splat`, `.sog` (v2) and `.glb` with `KHR_gaussian_splatting` (uncompressed).
+  Put them under `godot/` and open the project in the editor once, so GDGS imports them: an imported splat loads in
+  milliseconds. Other paths are decoded at startup in GDScript, which took 2.6 s for 60k gaussians, so millions take
+  minutes. SPZ isn't supported yet; convert it to `.ply` or `.sog` first.
+* **Placement**: `anchor` "bottom" (default) stands the splat's lowest point on the ground under its lat/lon, plus
+  `height_m`; "center" puts its centre there (GDGS centres every splat on its mean point, so the file's own origin is
+  lost). `heading_deg` turns it clockwise seen from above, `scale` scales it. The ground is re-read twice a second, so
+  the splat settles as 1 m tiles arrive and follows the terrain when a swarm feed recentres it.
+* **Orientation**: GDGS turns every new splat 180 degrees about Z, which suits raw COLMAP-style captures stored y-down.
+  `up` "y" (default) skips that turn for y-up files; use `up` "colmap" if a capture shows upside down.
+* **Rendering**: GDGS picks its backend at startup: Compute on Forward+ with a compute-capable GPU (the viewer's
+  default), else Raster (beta), which also runs on Mobile and Compatibility. Both hide splats correctly behind the
+  terrain and buildings. Splats don't collide or cast onto the collision ground; GDGS can bake collision meshes in the
+  editor.
+* **Not there yet**: streaming splat 3D Tiles (Cesium ion's splat tilesets, with level of detail) or georeferenced
+  tiles; each splat is one file loaded whole. Big captures need GPU memory to match.
+
+![A 60k-gaussian test splat on the 1 m ground in downtown Redlands (Raster backend)](figures/godot_splat.png)
+
 ## Frames and heights
 
 The protocol (`swarm_sim/cesium/protocol.py`) sends the sim's local frame: x east, y north, z up, metres, z above the
@@ -135,8 +173,8 @@ is for display.
 
 ```bash
 godot --headless --path godot --import
-godot --headless --path godot -s res://tests/run_tests.gd               # 108 offline tests, incl. the frame mapping,
-                                                                        # 1 m detail with fallback, and collision
+godot --headless --path godot -s res://tests/run_tests.gd               # 126 offline tests, incl. the frame mapping,
+                                                                        # 1 m detail with fallback, collision and splats
 godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --no-imagery
 ```
 

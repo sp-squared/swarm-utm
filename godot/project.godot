@@ -15,6 +15,10 @@ config/features=PackedStringArray("4.8", "Forward Plus")
 window/size/viewport_width=1600
 window/size/viewport_height=900
 
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/gdgs/plugin.cfg")
+
 [rendering]
 
 renderer/rendering_method="forward_plus"

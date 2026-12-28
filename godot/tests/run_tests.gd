@@ -25,12 +25,14 @@ func _initialize() -> void:
 	_test_ancestor_window()
 	_test_mesh_subrect()
 	_test_detail_config()
+	_test_splat_spec()
 	_run_async_tests()
 
 
 ## Tests that need frames (fetcher, physics) run after the synchronous ones.
 func _run_async_tests() -> void:
 	await _test_collision_shape()
+	_test_splat_runtime_load()
 	await _test_streamer_detail_and_collision()
 	print("Tests: %d passed, %d failed" % [_passed, _failed])
 	quit(1 if _failed > 0 else 0)
@@ -470,6 +472,23 @@ func _test_streamer_detail_and_collision() -> void:
 	check(not hit.is_empty() and absf((hit["position"] as Vector3).y - 500.0) < 0.05, "ray hits the detail ground")
 	hit = space.intersect_ray(PhysicsRayQueryParameters3D.create(probe + Vector3(0, 2000, 0), probe - Vector3(0, 2000, 0)))
 	check(not hit.is_empty() and absf((hit["position"] as Vector3).y - 400.0) < 0.05, "ray hits the fallback ground")
+	# A splat at the centre stands its lowest point on the detail ground.
+	var gs := GeoSplat.new()
+	gs.spec = {"path": _splat_test_path, "lat": lat, "lon": lon, "height_m": 2.0}
+	gs.streamer = streamer
+	root.add_child(gs)
+	check(gs.resource != null and gs.place_now(), "splat placed once the ground is there")
+	await process_frame
+	check(absf(gs.ground - 500.0) < 0.05 and absf(gs.position.y - 502.0) < 0.05, "splat anchor on the ground + height_m (%s)"
+			% str(gs.position))
+	var lowest := INF
+	if gs.splat != null:
+		for i in 8:
+			lowest = minf(lowest, (gs.splat.global_transform * gs.resource.aabb.get_endpoint(i)).y)
+	check(absf(lowest - 502.0) < 0.05, "splat's lowest point stands on the anchor (%.3f)" % lowest)
+	check(gs.splat != null and gs.splat.transform.basis.is_equal_approx(Basis.IDENTITY),
+			"y-up splat keeps its orientation (GDGS's own turn undone)")
+	gs.queue_free()
 	# A ball dropped from 10 m comes to rest on the ground.
 	var ball := RigidBody3D.new()
 	var bs := CollisionShape3D.new()
@@ -495,6 +514,7 @@ func _test_streamer_detail_and_collision() -> void:
 	cam.queue_free()
 	await process_frame
 	_remove_tree(dir)
+	DirAccess.remove_absolute(_splat_test_path)
 
 
 func _write_tile(root_dir: String, key: int, bytes: PackedByteArray) -> void:
@@ -514,3 +534,64 @@ func _remove_tree(dir_path: String) -> void:
 	for sub in d.get_directories():
 		_remove_tree(dir_path + "/" + sub)
 	DirAccess.remove_absolute(dir_path)
+
+
+var _splat_test_path := ""
+
+
+func _test_splat_spec() -> void:
+	var spec := GeoSplat.parse_arg("res://splats/a.ply@34.055,-117.181,3.5")
+	check(spec.get("path") == "res://splats/a.ply" and is_equal_approx(spec["lat"], 34.055)
+			and is_equal_approx(spec["lon"], -117.181) and is_equal_approx(spec["height_m"], 3.5), "--splat parsing")
+	check(GeoSplat.parse_arg("C:/caps/x.ply@34.0,-117.0").get("path") == "C:/caps/x.ply", "--splat with a drive path")
+	check(GeoSplat.parse_arg("nolatlon.ply").is_empty(), "--splat without a position is rejected")
+	var cfg := TerrainConfig.new()
+	cfg.apply_cmdline(PackedStringArray(["--splat=res://a.ply@34.0,-117.0", "--splat=res://b.ply@34.1,-117.1,2"]))
+	check(cfg.splats.size() == 2 and cfg.splats[1]["path"] == "res://b.ply", "two --splat arguments")
+	cfg.apply_cmdline(PackedStringArray(["--no-splats"]))
+	check(cfg.splats.is_empty(), "--no-splats")
+	var path := "user://test_splats_%d.cfg" % Time.get_ticks_usec()
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	f.store_string('[splats]\nitems=[{"path": "res://t.ply", "lat": 34.05, "lon": -117.18, "up": "colmap"}, {"lat": 1}]\n')
+	f.close()
+	var from_file := TerrainConfig.load_from(path)
+	check(from_file.splats.size() == 1 and from_file.splats[0]["up"] == "colmap", "[splats] items read, bad item skipped")
+	DirAccess.remove_absolute(path)
+	# Placement maths on a 2 x 22 x 2 m box centred on its mean point.
+	var box := AABB(Vector3(-1, -11, -1), Vector3(2, 22, 2))
+	var t := GeoSplat.model_transform(box, "y", 0.0, 1.0, "bottom")
+	check(t.basis.is_equal_approx(Basis.IDENTITY) and is_equal_approx(t.origin.y, 11.0), "y-up: lifted onto the ground")
+	t = GeoSplat.model_transform(box, "colmap", 0.0, 1.0, "bottom")
+	check((t.basis * Vector3.UP).is_equal_approx(Vector3.DOWN) and is_equal_approx(t.origin.y, 11.0),
+			"colmap: turned upright, still lifted")
+	t = GeoSplat.model_transform(box, "y", 90.0, 2.0, "bottom")
+	check((t.basis * Vector3.RIGHT).is_equal_approx(Vector3(0, 0, 2)) and is_equal_approx(t.origin.y, 22.0),
+			"heading 90 turns east to south, scale 2 doubles the lift (%s)" % str(t.basis * Vector3.RIGHT))
+	check(GeoSplat.model_transform(box, "y", 0.0, 1.0, "center").origin == Vector3.ZERO, "anchor center: no lift")
+
+
+## A tiny standard 3DGS PLY written here, read back with the runtime decoder.
+func _test_splat_runtime_load() -> void:
+	var path := "user://test_splat_%d.ply" % Time.get_ticks_usec()
+	var props := ["x", "y", "z", "f_dc_0", "f_dc_1", "f_dc_2", "opacity", "scale_0", "scale_1", "scale_2",
+		"rot_0", "rot_1", "rot_2", "rot_3"]
+	var n := 200
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	var header := "ply\nformat binary_little_endian 1.0\nelement vertex %d\n" % n
+	for p in props:
+		header += "property float %s\n" % p
+	header += "end_header\n"
+	f.store_buffer(header.to_utf8_buffer())
+	for i in n:
+		var y := 10.0 * i / (n - 1)
+		for v in [0.3 * cos(i), y, 0.3 * sin(i), 0.5, 0.2, -0.3, 2.0, -2.0, -2.0, -2.0, 1.0, 0.0, 0.0, 0.0]:
+			f.store_float(v)
+	f.close()
+	var r := GeoSplat.load_resource(path)
+	check(r.get("ok", false), "runtime splat decode (%s)" % str(r.get("message", "")))
+	if r.get("ok", false):
+		var res: GaussianResource = r["resource"]
+		check(res.point_count == n, "splat point count (%d)" % res.point_count)
+		check(res.aabb.size.y > 9.9 and res.aabb.size.y < 11.0, "splat box spans the column (%s)" % str(res.aabb))
+	check(not GeoSplat.load_resource("user://missing.ply").get("ok", true), "missing splat file reported")
+	_splat_test_path = path
