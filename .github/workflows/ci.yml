@@ -74,3 +74,13 @@ jobs:
             if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" <<<"$out"; then exit 1; fi
             grep -q "Quality: preset ${preset:-none}," <<<"$out"
           done
+      # 200 made-up drones through the MultiMesh path on the p51 preset: every drone drawn, no script error.
+      # Headless, so no frame rates here; run it on a real GPU for those.
+      - name: Swarm bench
+        run: |
+          out=$("$GODOT" --headless --path godot -- --offline --no-world --no-imagery --preset=p51 \
+            --swarm-bench=200 --duration=5 2>&1) || { echo "$out"; exit 1; }
+          echo "$out"
+          if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" <<<"$out"; then exit 1; fi
+          grep -q "Drones: res://models/x500.glb," <<<"$out"
+          grep -q "\[swarm-bench\] RESULT PASS" <<<"$out"

@@ -7,6 +7,7 @@ extends Node3D
 ##   godot --headless --path . -- --swarm --swarm-test=20   (connect, exercise, report, quit)
 ##   --swarm-seek=T starts a replay at sim time T; --swarm-follow=ID chases a drone;
 ##   --swarm-gis=hot,exposure,los,corridor,rings switches GIS layers on at start
+##   godot --path . -- --swarm-bench=200 [--duration=30] [--report=path.json]   (frame rate with a made-up swarm)
 ##   godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   (Gaussian splat on the ground)
 ##   godot --path . -- --world=../data/worlds/redlands_downtown   (a world's buildings without a feed)
 ##   godot --path . --write-movie run.avi -- --swarm [--record-from=S] [--record-to=S] [--record-speed=X] [--record-hud]
@@ -48,6 +49,8 @@ var _swarm_seek := -1.0
 var _swarm_follow := -1
 ## GIS layers to switch on at start, e.g. "hot,exposure,los,corridor,rings" or "traffic_s".
 var _swarm_gis := ""
+## --swarm-bench=N: drones in the made-up swarm (0 = off).
+var _swarm_bench_n := 0
 ## World shown by the last hello, so a feed for the same world keeps the camera.
 var _hello_world := ""
 # Recording a replay with Movie Maker (--write-movie): --record-* options.
@@ -104,6 +107,8 @@ func _ready() -> void:
 			_record_speed = clampf(arg.get_slice("=", 1).to_float(), 0.05, 64.0)
 		elif arg == "--record-hud":
 			_record_hud = true
+		elif arg.begins_with("--swarm-bench="):
+			_swarm_bench_n = maxi(arg.get_slice("=", 1).to_int(), 1)
 		elif arg.begins_with("--swarm-test="):
 			_swarm_test_s = maxf(arg.get_slice("=", 1).to_float(), 5.0)
 		elif arg.begins_with("--camera="):
@@ -123,8 +128,22 @@ func _ready() -> void:
 	hud.splats = splats
 	if _bench:
 		_start_benchmark()
-	if config.swarm_enabled or not config.world_file().is_empty():
+	if _swarm_bench_n > 0:
+		config.swarm_enabled = false # the bench feeds the view itself
+		_bench = false
+	if config.swarm_enabled or not config.world_file().is_empty() or _swarm_bench_n > 0:
 		_start_swarm()
+	if _swarm_bench_n > 0:
+		var sb := SwarmBench.new()
+		sb.name = "SwarmBench"
+		sb.count = _swarm_bench_n
+		for arg in args:
+			if arg.begins_with("--duration="):
+				sb.duration = maxf(arg.get_slice("=", 1).to_float(), 3.0)
+			elif arg.begins_with("--report="):
+				sb.report_path = arg.get_slice("=", 1)
+		add_child(sb)
+		sb.setup(swarm_link, swarm_view, camera, streamer)
 	print("Godot Terrain Starter: %s (%.5f, %.5f), zoom %d-%d, offline=%s, imagery=%s" % [config.location_name,
 			config.center_lat, config.center_lon, config.root_zoom, config.deepest_zoom(), config.offline,
 			not config.imagery_url.is_empty()])
@@ -141,8 +160,12 @@ func _start_swarm() -> void:
 	add_child(swarm_link)
 	swarm_view = SwarmView.new()
 	swarm_view.name = "SwarmView"
+	swarm_view.model_path = config.drone_model
+	swarm_view.max_labels = config.drone_labels_max
 	add_child(swarm_view)
 	swarm_view.setup(swarm_link, streamer, camera, config.drone_span_m)
+	print("Drones: %s, %.2f m across, up to %d labels" % [swarm_view.model_source(), config.drone_span_m,
+			config.drone_labels_max])
 	swarm_layers = SwarmLayers.new()
 	swarm_layers.name = "SwarmLayers"
 	add_child(swarm_layers)

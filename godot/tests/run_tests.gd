@@ -22,6 +22,10 @@ func _initialize() -> void:
 	_test_config()
 	_test_quality_preset()
 	_test_swarm_frames()
+	_test_drone_model()
+	_test_drone_motion()
+	_test_fleet_packing()
+	_test_swarm_bench()
 	_test_swarm_layers()
 	_test_ancestor_window()
 	_test_mesh_subrect()
@@ -246,7 +250,7 @@ func _test_quality_preset() -> void:
 	check(cfg.preset == "p51" and is_equal_approx(cfg.lod_factor, 1.5) and cfg.max_loaded_tiles == 600
 			and cfg.meshes_per_frame == 2 and cfg.msaa == 0 and cfg.shadow_splits == 1
 			and is_equal_approx(cfg.shadow_distance_m, 800.0) and is_equal_approx(cfg.collision_radius_m, 300.0)
-			and cfg.splat_backend == "Raster", "p51 preset values")
+			and cfg.splat_backend == "Raster" and cfg.drone_labels_max == 30, "p51 preset values")
 	check(cfg.msaa_mode() == Viewport.MSAA_DISABLED and cfg.shadow_mode() == DirectionalLight3D.SHADOW_ORTHOGONAL,
 			"p51: MSAA off, one shadow cascade")
 	check(cfg.shadows and cfg.collision_enabled and cfg.mesh_segments == 64,
@@ -287,6 +291,178 @@ func _test_swarm_frames() -> void:
 	var cfg := TerrainConfig.new()
 	cfg.apply_cmdline(PackedStringArray(["--swarm=ws://10.0.0.5:9000", "--drone-span=0.75"]))
 	check(cfg.swarm_enabled and cfg.swarm_url == "ws://10.0.0.5:9000" and cfg.drone_span_m == 0.75, "swarm options")
+	var shipped := TerrainConfig.load_from("res://terrain_config.cfg")
+	check(shipped.drone_model == "res://models/x500.glb" and shipped.drone_labels_max == 60, "shipped drone model and labels")
+	cfg.apply_cmdline(PackedStringArray(["--drone-model=/tmp/my.glb", "--drone-labels=-3"]))
+	check(cfg.drone_model == "/tmp/my.glb" and cfg.drone_labels_max == 0, "drone model and label flags")
+
+
+func _test_drone_model() -> void:
+	# The built-in x500: real size, four props, five surfaces (body, frame, nose, prop discs, blades).
+	var built := DroneModel.load_model("")
+	var mesh: ArrayMesh = built["mesh"]
+	check(absf(float(built["span"]) - DroneModel.SPAN_M) < 0.01, "x500 span is 0.75 m (%f)" % float(built["span"]))
+	check(int(built["rotors"]) == 4 and mesh.get_surface_count() == 5, "x500: 4 rotors, 5 surfaces (%d, %d)" % [
+			int(built["rotors"]), mesh.get_surface_count()])
+	var tinted := 0
+	var spinning := 0
+	for i in mesh.get_surface_count():
+		var m := mesh.surface_get_material(i)
+		if m is ShaderMaterial:
+			spinning += 1
+			check(mesh.surface_get_format(i) & Mesh.ARRAY_FORMAT_CUSTOM0 != 0, "spinning surface carries its hub")
+		elif (m as StandardMaterial3D).vertex_color_use_as_albedo:
+			tinted += 1
+	check(tinted == 1 and spinning == 2, "only the body takes the status colour; discs and blades spin")
+	var aabb := mesh.get_aabb()
+	check(absf(aabb.position.y) < 1e-4 and aabb.end.y > 0.25 and aabb.end.y < 0.35, "skids on y = 0, about 0.3 m tall")
+	# Each prop turns about its own motor: hubs at the arm ends, front right counter-clockwise.
+	var arrays := mesh.surface_get_arrays(4)
+	var custom: PackedFloat32Array = arrays[Mesh.ARRAY_CUSTOM0]
+	var hubs := {}
+	for k in range(0, custom.size(), 4):
+		hubs[Vector3(snappedf(custom[k], 0.001), snappedf(custom[k + 1], 0.001), snappedf(custom[k + 2], 0.001))] = custom[k + 3]
+	var arm := DroneModel.WHEELBASE_M * 0.5 * sqrt(0.5)
+	var fr := Vector3(snappedf(arm, 0.001), DroneModel.ROTOR_Y, snappedf(arm, 0.001))
+	check(hubs.size() == 4 and hubs.get(fr, 0.0) == 1.0, "four hubs, front right turns counter-clockwise (%s)" % str(hubs))
+	check(DroneModel.spin_direction("rotor_1", Vector3(0.18, 0.2, -0.18)) == -1.0
+			and DroneModel.spin_direction("rotor_2", Vector3(-0.18, 0.2, -0.18)) == 1.0
+			and DroneModel.spin_direction("Prop_front_CW", Vector3(1, 0, 1)) == -1.0
+			and DroneModel.spin_direction("prop_ccw", Vector3(1, 0, -1)) == 1.0, "spin directions")
+	# The shipped glTF is the same model (written by tools/export_x500.gd).
+	var glb := DroneModel.load_model(DroneModel.DEFAULT_PATH)
+	check(str(glb["source"]) == DroneModel.DEFAULT_PATH and int(glb["rotors"]) == 4
+			and absf(float(glb["span"]) - float(built["span"])) < 1e-3
+			and (glb["mesh"] as ArrayMesh).get_surface_count() == 5, "shipped x500.glb loads (%s)" % str(glb["source"]))
+	check(str(DroneModel.load_model("res://models/missing.glb")["source"]) == "built-in x500", "missing model falls back")
+	# Another model: a prop node named *_cw, a body material, and a mesh nested in a scaled node.
+	var root := Node3D.new()
+	var hull := MeshInstance3D.new()
+	var box := BoxMesh.new()
+	var body_mat := StandardMaterial3D.new()
+	body_mat.resource_name = "Body paint"
+	box.material = body_mat
+	hull.mesh = box
+	root.add_child(hull)
+	var trim := MeshInstance3D.new()
+	trim.mesh = BoxMesh.new()
+	trim.position = Vector3(0.0, 0.6, 0.0)
+	root.add_child(trim)
+	var prop := Node3D.new()
+	prop.name = "Prop_A_cw"
+	prop.position = Vector3(2.0, 0.5, 0.0)
+	prop.scale = Vector3(2.0, 2.0, 2.0)
+	var blade := MeshInstance3D.new()
+	blade.mesh = BoxMesh.new()
+	prop.add_child(blade)
+	root.add_child(prop)
+	var merged := DroneModel.merge(root)
+	root.free()
+	var mm: ArrayMesh = merged["mesh"]
+	check(int(merged["rotors"]) == 1 and mm.get_surface_count() == 3, "custom model: 1 rotor, 3 surfaces")
+	check(absf(float(merged["span"]) - 2.0 * Vector2(3.0, 1.0).length()) < 1e-3, "span from the farthest vertex (%f)" % float(merged["span"]))
+	var tints := 0
+	for i in mm.get_surface_count():
+		var m := mm.surface_get_material(i)
+		if m is StandardMaterial3D and (m as StandardMaterial3D).vertex_color_use_as_albedo:
+			tints += 1
+		if m is ShaderMaterial:
+			var c: PackedFloat32Array = mm.surface_get_arrays(i)[Mesh.ARRAY_CUSTOM0]
+			check(Vector4(c[0], c[1], c[2], c[3]).is_equal_approx(Vector4(2.0, 0.5, 0.0, -1.0)), "custom hub and _cw direction")
+			var v: PackedVector3Array = mm.surface_get_arrays(i)[Mesh.ARRAY_VERTEX]
+			var hi := -INF
+			for p in v:
+				hi = maxf(hi, p.x)
+			check(is_equal_approx(hi, 3.0), "prop mesh scaled and moved into the model frame (%f)" % hi)
+	check(tints == 1, "only the body* material is tinted when the model has one")
+
+
+func _test_drone_motion() -> void:
+	# Lean: sim (east, north, up) to Godot (x, y, -z), level when missing, at most 60 degrees.
+	check(SwarmView.lean_from_sim(Vector3.INF) == Vector3.UP and SwarmView.lean_from_sim(Vector3.ZERO) == Vector3.UP,
+			"no lean is level")
+	check(SwarmView.lean_from_sim(Vector3(1.0, 0.0, 1.0)).is_equal_approx(Vector3(sqrt(0.5), sqrt(0.5), 0.0)),
+			"east lean tilts toward +X")
+	check(SwarmView.lean_from_sim(Vector3(0.0, 1.0, 1.0)).z < -0.5, "north lean tilts toward -Z")
+	check(is_equal_approx(SwarmView.lean_from_sim(Vector3(10.0, 0.0, 0.5)).angle_to(Vector3.UP), deg_to_rad(60.0)),
+			"tilt capped at 60 degrees")
+	# Acceleration from velocity (Tier A): 2 m/s^2 east, frames every 0.2 s.
+	var d := SwarmView.Drone.new()
+	for i in 20:
+		SwarmView.update_motion(d, Vector3(2.0 * 0.2 * i, 0.0, 0.0), 0.2 * i, false)
+	check(absf(d.acc.x - 2.0) < 0.05 and absf(d.acc.y) < 1e-6, "filtered acceleration (%s)" % str(d.acc))
+	# Seeking back starts over.
+	SwarmView.update_motion(d, Vector3(1.0, 0.0, 0.0), 1.0, false)
+	check(d.acc == Vector3.ZERO, "seek back resets the acceleration")
+	# Parked: still near a pad's height for PARK_AFTER_S; moving starts the count again.
+	var p := SwarmView.Drone.new()
+	for i in 20:
+		SwarmView.update_motion(p, Vector3.ZERO, 0.2 * i, true)
+	check(p.still_s >= SwarmView.PARK_AFTER_S, "still on a pad counts as parked")
+	SwarmView.update_motion(p, Vector3(0.0, 0.0, 1.0), 4.2, true)
+	check(p.still_s == 0.0, "climbing is not parked")
+	var h := SwarmView.Drone.new()
+	for i in 30:
+		SwarmView.update_motion(h, Vector3.ZERO, 0.2 * i, false)
+	check(h.still_s == 0.0, "hovering away from pads keeps the rotors turning")
+	# Through the frame handler: a Tier A drone speeding up eastward leans east; a PX4 lean wins.
+	var view := SwarmView.new()
+	for i in 10:
+		view._on_frame({"t": 0.2 * i, "veh": [
+				{"id": 1, "p": [0.4 * i * i * 0.1, 0.0, 30.0], "v": [2.0 * 0.2 * i, 0.0, 0.0], "yaw": 0.0, "ok": true},
+				{"id": 2, "p": [0.0, 0.0, 30.0], "v": [2.0 * 0.2 * i, 0.0, 0.0], "yaw": 0.0, "ok": false,
+						"lean": [0.0, 1.0, 1.0]}]})
+	var d1: SwarmView.Drone = view._drones[1]
+	var d2: SwarmView.Drone = view._drones[2]
+	check(d1.lean.x > 0.1 and absf(d1.lean.z) < 1e-6, "Tier A drone leans into its acceleration (%s)" % str(d1.lean))
+	check(d2.lean.z < -0.5 and absf(d2.lean.x) < 1e-6 and not d2.ok, "the frame's lean wins (%s)" % str(d2.lean))
+	for id: int in view._drones:
+		(view._drones[id] as SwarmView.Drone).node.free()
+	view.free()
+
+
+func _test_fleet_packing() -> void:
+	# The layout a real renderer reads back through get_instance_transform (checked under OpenGL).
+	var buf := PackedFloat32Array()
+	buf.resize(SwarmView.STRIDE * 2)
+	var xf := Transform3D(Basis(Vector3(1, 2, 3), Vector3(4, 5, 6), Vector3(7, 8, 9)), Vector3(10, 11, 12))
+	SwarmView.pack_instance(buf, 1, xf, Color(0.1, 0.2, 0.3, 0.4), 2.5)
+	var want := PackedFloat32Array([1, 4, 7, 10, 2, 5, 8, 11, 3, 6, 9, 12, 0.1, 0.2, 0.3, 0.4, 2.5, 0, 0, 0])
+	var got := buf.slice(SwarmView.STRIDE, SwarmView.STRIDE * 2)
+	var same := true
+	for i in want.size():
+		same = same and is_equal_approx(got[i], want[i])
+	check(same and buf[0] == 0.0, "instance packed as basis rows, origin, colour, phase (%s)" % str(got))
+
+
+func _test_swarm_bench() -> void:
+	var f := SwarmBench.synthetic_frame(200, 12.0)
+	var veh: Array = f["veh"]
+	var ids := {}
+	var parked := 0
+	var bad := 0
+	var inside := true
+	for v: Dictionary in veh:
+		ids[v["id"]] = true
+		var p: Array = v["p"]
+		inside = inside and absf(float(p[0])) <= 600.0 and absf(float(p[1])) <= 600.0 and float(p[2]) <= 120.0
+		if float(p[2]) == 0.0:
+			parked += 1
+		if not bool(v["ok"]):
+			bad += 1
+	check(veh.size() == 200 and ids.size() == 200 and parked == 20 and bad > 0 and inside,
+			"bench swarm: 200 drones, 20 parked, some non-conforming, inside the bounds")
+	# Velocity matches the motion, so the lean from it is real.
+	var a: Dictionary = SwarmBench.synthetic_frame(3, 10.0)["veh"][0]
+	var b: Dictionary = SwarmBench.synthetic_frame(3, 10.01)["veh"][0]
+	var pa: Array = a["p"]
+	var pb: Array = b["p"]
+	var va: Array = a["v"]
+	check(absf((float(pb[0]) - float(pa[0])) / 0.01 - float(va[0])) < 0.05
+			and absf((float(pb[2]) - float(pa[2])) / 0.01 - float(va[2])) < 0.05, "bench velocity matches its positions")
+	var st := SwarmBench.frame_stats([10.0, 10.0, 10.0, 40.0] as Array[float])
+	check(is_equal_approx(float(st["mean_ms"]), 17.5) and is_equal_approx(float(st["max_ms"]), 40.0)
+			and is_equal_approx(float(st["avg_fps"]), 57.1), "frame stats (%s)" % str(st))
 
 
 func _test_swarm_layers() -> void:

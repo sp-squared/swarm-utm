@@ -116,9 +116,12 @@ model.
 
 ## What it draws
 
-* **Drones**: a small quadrotor (`drone_span_m`, default 6 m to be visible from afar; 0.75 m is a real x500), green
-  while conforming and red when not, nose along the heading, tilted by `lean` when the run has it (PX4), with a label
-  and a 45 s trail. Labels are hidden for drones still on their pads.
+* **Drones**: a Holybro x500 V2 quadrotor (`godot/models/x500.glb`, see [Drone model and large swarms](#drone-model-and-large-swarms)),
+  drawn `drone_span_m` across (default 6 m to be visible from afar; 0.75 m is its real size), green while conforming
+  and red when not, nose along the heading, with a label and a 45 s trail. The props turn while the drone flies and
+  stop once it has sat still on a pad for 3 s. It tilts by `lean` when the run has it (PX4's thrust direction), and
+  otherwise by what its change in velocity implies (Tier A), as the CesiumJS page does, at most 60 degrees. Labels show
+  for the 60 flying drones nearest the camera (`drone_labels_max`); drones on their pads have none.
 * **Hubs and pads**, the **world bounds** (yellow), **no-fly volumes** (red prisms, floor to ceiling) and the **intent
   boxes** in force (blue certified, orange not), refreshed about once a second like the page.
 * **Chase camera** (F, or `--swarm-follow=ID`):
@@ -259,10 +262,12 @@ items=[{"path": "res://splats/demo_tree.ply", "lat": 34.0550, "lon": -117.1810},
 | `[quality] msaa` | 2 | 0 | No multisampling |
 | `[collision] radius_m` | 600 m | 300 m | About a quarter of the colliders |
 | `[splats] backend` | automatic (Compute) | Raster | Lighter; GDGS loads each splat whole, with no level of detail |
+| `[swarm] drone_labels_max` | 60 | 30 | Each label is its own draw call; the drones themselves are one MultiMesh |
 
 ```bash
 godot --path godot -- --preset=p51                                # try it for one run
 godot --path godot -- --preset=p51 --benchmark --duration=60      # frame rate on the laptop (not --headless)
+godot --path godot -- --preset=p51 --swarm-bench=200              # frame rate with 200 drones
 ```
 
 Set `preset="p51"` in the file to keep it. Command-line flags still override it (`--preset=p51 --msaa=2`), and
@@ -271,6 +276,48 @@ names the preset, and the console prints the settings in use at startup. The val
 measured on the P51 yet: the benchmark's `avg_fps` and `max_frame_ms_after_1s` on the laptop say whether to go
 lower. If Forward+ still stutters, try the Mobile renderer: `godot --path godot --rendering-method mobile -- --preset=p51`.
 Don't run the viewer while the GPU trains a model (the Bashkir Whisper fine-tune): both use the same 4 GB.
+
+## Drone model and large swarms
+
+All drones are one `MultiMesh`: the model's surfaces (body, frame, nose, prop discs, blades) are 5 draw calls for the
+whole swarm, and each frame only rewrites one buffer of transforms, colours and prop angles. The props turn in a
+shader about their own motor, so they cost no nodes either. Each drone keeps one light node for its label and the
+chase camera.
+
+The model is `godot/models/x500.glb`, written from `scripts/swarm/drone_model.gd` by
+
+```bash
+godot --headless --path godot -s res://tools/export_x500.gd     # after changing build_x500()
+```
+
+It is built at real size: 500 mm motor to motor, 10 inch props, skids on the ground, about 0.31 m tall. Any glTF can
+stand in for it (`[swarm] drone_model`, or `--drone-model=C:/models/my_quad.glb`): Y up, nose along +X, metres. Nodes
+named `rotor*` or `prop*`, and everything under them, spin about their own origin on the up axis; a name ending in
+`_cw` or `_ccw` sets the direction, and otherwise front right and rear left turn counter-clockwise, as on PX4's x500.
+Surfaces whose material is named `body*` take the green or red status colour (with none, every fixed surface does).
+The model is scaled so its widest point is `drone_span_m` from tip to tip. If the file can't be read, the viewer
+draws the same x500 built in code and says so at startup (`Drones: ...`). The `models` folder has a `.gdignore`, so
+the editor doesn't import the file (the GDGS addon refuses glTFs without splats); the viewer reads it directly.
+
+To check the frame rate with a large swarm and no twin running:
+
+```bash
+godot --path godot -- --preset=p51 --swarm-bench=200                  # on the laptop (not --headless)
+godot --path godot -- --preset=p51 --swarm-bench=500 --duration=60 --report=C:/temp/bench.json
+```
+
+`--swarm-bench=N` makes up N drones on circles from 80 to 560 m out, 30 to 100 m up, climbing and turning, a tenth
+parked on the ground and a few non-conforming, sent at 10 frames a second like a replay, while the camera circles
+450 m out. It loads terrain for 5 s, measures 10 s with no drones and `--duration` (30 s) with them, with V-Sync off
+so the numbers show the headroom, and prints `avg_fps`, `p99_ms` and `max_ms` for both, the script time the drones
+take, and `RESULT PASS` when every drone is drawn and the frame rate with drones is at least 90 % of the rate without.
+`--swarm-follow=ID` rides along with one drone instead of circling.
+
+Measured here, headless (script time only, no GPU): the drones' per-frame work takes 0.7 ms on average for 200 drones
+(1.8 ms at worst, when trails rebuild) and 1.4 ms for 500 (4.0 ms at worst). Under a software OpenGL renderer the
+models, the turning props and the status colours draw as expected. It has not run on the P51's GPU yet, and only the
+Compatibility (OpenGL) renderer has drawn it here, not Forward+ (Vulkan): a `--swarm-bench=200` on the laptop is the
+check that step 2 of the plan is done.
 
 ## Frames and heights
 
@@ -286,10 +333,11 @@ is for display.
 
 ```bash
 godot --headless --path godot --import
-godot --headless --path godot -s res://tests/run_tests.gd               # 196 offline tests, incl. the frame mapping,
+godot --headless --path godot -s res://tests/run_tests.gd               # 228 offline tests, incl. the frame mapping,
                                                                         # 1 m detail with fallback, collision, splats,
-                                                                        # the quality presets, timeline jumps and the
-                                                                        # recorder's clock
+                                                                        # the quality presets, timeline jumps, the
+                                                                        # recorder's clock, the drone model, tilt from
+                                                                        # velocity and the MultiMesh buffer
 godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --no-imagery
 ```
 
@@ -300,8 +348,9 @@ timeline), then prints a JSON report (messages, drones, intent boxes, events, sa
 
 CI runs the Godot side too (`godot` job in `.github/workflows/ci.yml`): it installs the official Godot 4.8 build
 (checked against its SHA-512), imports the project, runs the offline tests, then starts the main scene headless for a
-few seconds with the shipped settings and with `--preset=p51`, failing on any script error. The `--swarm-test` and
-`--benchmark` checks need a feed or the network and still run by hand.
+few seconds with the shipped settings and with `--preset=p51`, failing on any script error, and runs a short
+headless `--swarm-bench=200` (every drone drawn, no script error). The `--swarm-test` and `--benchmark` checks need a
+feed or the network and still run by hand, and frame rates only mean something on a real GPU.
 
 ## Limits
 

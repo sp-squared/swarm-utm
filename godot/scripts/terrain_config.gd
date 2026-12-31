@@ -93,6 +93,11 @@ var offline := false
 var swarm_enabled := false
 var swarm_url := "ws://127.0.0.1:8765"
 var drone_span_m := 6.0
+## glTF drawn for each drone (DroneModel): nodes named rotor* or prop* spin. ""
+## draws the built-in x500.
+var drone_model := "res://models/x500.glb"
+## Drone labels shown at most, nearest the camera first (0 = none).
+var drone_labels_max := 60
 ## swarm-utm world folder (or its airspace.json) whose buildings, hubs and
 ## no-fly volumes are drawn without a live feed. Relative paths start at the
 ## Godot project folder. A feed that connects replaces it.
@@ -115,7 +120,8 @@ const _FIELDS := {
 	"quality": ["preset", "msaa"],
 	"cache": ["cache_enabled:enabled", "cache_dir:dir"],
 	"network": ["https_proxy", "use_env_proxy"],
-	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m", "world_path:world"],
+	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m", "drone_model", "drone_labels_max",
+		"world_path:world"],
 }
 
 
@@ -133,6 +139,7 @@ const PRESETS := {
 		"msaa": 0,
 		"collision_radius_m": 300.0, # half the colliders
 		"splat_backend": "Raster", # lighter than Compute, and GDGS loads each splat whole
+		"drone_labels_max": 30, # each label is its own draw call; the drones are one MultiMesh
 	},
 }
 
@@ -175,7 +182,7 @@ func apply_preset(name: String) -> bool:
 
 ## Overrides from user arguments, for example: --lat=34.05 --lon=-117.18 --max-zoom=14 --offline --no-imagery
 ## --imagery-url=... --elevation-url=... --cache-dir=... --lod-factor=... --debug-lod
-## --swarm[=ws://host:port] --drone-span=6 --no-detail --detail-url=... --no-collision
+## --swarm[=ws://host:port] --drone-span=6 --drone-model=path.glb --drone-labels=N --no-detail --detail-url=... --no-collision
 ## --splat=path@lat,lon[,height_m] (repeatable) --no-splats --no-imagery-detail --imagery-detail-url=...
 ## --world=path (folder or airspace.json) --no-world --no-shadows
 ## --preset=p51 (applied first, so the other flags override it) --msaa=0|2|4|8 --shadow-splits=1|2|4
@@ -244,6 +251,10 @@ func apply_cmdline(args: PackedStringArray) -> void:
 			swarm_url = arg.trim_prefix("--swarm=")
 		elif arg.begins_with("--drone-span="):
 			drone_span_m = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--drone-model="):
+			drone_model = arg.trim_prefix("--drone-model=")
+		elif arg.begins_with("--drone-labels="):
+			drone_labels_max = arg.get_slice("=", 1).to_int()
 		elif arg.begins_with("--cache-dir="):
 			cache_dir = arg.get_slice("=", 1)
 	_validate()
@@ -279,6 +290,8 @@ func _validate() -> void:
 	detail_max_zoom = clampi(detail_max_zoom, detail_min_zoom, 22)
 	detail_mesh_max_zoom = clampi(detail_mesh_max_zoom, detail_max_zoom, 22)
 	collision_radius_m = maxf(collision_radius_m, 0.0)
+	drone_span_m = maxf(drone_span_m, 0.05)
+	drone_labels_max = maxi(drone_labels_max, 0)
 	_resolve_detail()
 	_resolve_imagery_detail()
 	shadow_distance_m = maxf(shadow_distance_m, 10.0)

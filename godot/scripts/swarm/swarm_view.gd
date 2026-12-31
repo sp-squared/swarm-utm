@@ -8,6 +8,13 @@ extends Node3D
 ## -Z north. Like the CesiumJS page, each drone is drawn at the terrain height
 ## under it plus its z, so its height above ground is kept on slopes.
 ##
+## Drones are one MultiMesh of DroneModel (the x500, or [swarm] drone_model),
+## so hundreds cost a few draw calls; each drone keeps a light node for its
+## label and the chase camera. Rotors spin while a drone flies and stop once it
+## has sat still on a pad (or the ground) for a few seconds. Tilt comes from
+## the frame's lean (PX4's thrust direction) when it has one, else from the
+## change in velocity, as on the CesiumJS page.
+##
 ## Keys: P play/pause, R restart, comma/period seek -/+30 s, [ / ] speed,
 ## F follow the next drone (Esc stops), B intent boxes, T trails, L labels,
 ## N predictions (the twin's +10 / 30 / 60 s positions, when the run has them).
@@ -15,16 +22,35 @@ extends Node3D
 
 const COLOR_OK := Color(0.2, 0.85, 0.35)
 const COLOR_BAD := Color(0.95, 0.2, 0.2)
+## Model tint while not conforming: brighter than COLOR_BAD, standing in for the
+## emission the old per-drone material had.
+const COLOR_BAD_MODEL := Color(1.3, 0.22, 0.2)
 const COLOR_CERT := Color(0.25, 0.5, 1.0, 0.18)
 const COLOR_UNCERT := Color(1.0, 0.55, 0.1, 0.22)
 const TRAIL_POINTS := 90
 const TRAIL_STEP_S := 0.5
+const G := 9.81
+## Tilt limit, as on the CesiumJS page.
+const MAX_TILT := deg_to_rad(60.0)
+## Drawn rotor speed (rad/s) and how fast rotors spin up or down (rad/s per s).
+## Real props turn about 100 times faster, which a 60 Hz frame can't show.
+const SPIN_RATE := 60.0
+const SPIN_ACCEL := 45.0
+## A drone counts as parked after this long below PARK_SPEED near a pad's height.
+const PARK_AFTER_S := 3.0
+const PARK_SPEED := 0.15
+## Floats per MultiMesh instance: a 3x4 transform, a colour, custom data.
+const STRIDE := 20
 
 var link: SwarmLink
 var streamer: TerrainStreamer
 var camera: FlyCamera
 ## Rotor-tip to rotor-tip width (m). 6 m is easy to see from far; 0.75 m is a real x500.
 var drone_span := 6.0
+## glTF drawn for each drone (see DroneModel); "" for the built-in x500.
+var model_path := DroneModel.DEFAULT_PATH
+## Labels shown at most, nearest the camera first (0 = none).
+var max_labels := 60
 
 var world_name := ""
 var origin_lat := 0.0
@@ -45,10 +71,25 @@ var predicted_count := 0
 var _drones := {} ## id -> Drone
 var _hub_root: Node3D
 var _boxes: MultiMeshInstance3D
-var _trail_mesh: ImmediateMesh
+var _fleet: MultiMeshInstance3D
+var _fleet_buf := PackedFloat32Array()
+## Drones drawn in the newest frame (the MultiMesh's visible instances).
+var drawn_count := 0
+## Labels shown after the newest label pass.
+var label_count := 0
+## Microseconds the last _process took (for --swarm-bench).
+var process_usec := 0
+var _model_scale := 1.0
+var _model_source := ""
+var _pad_heights := PackedFloat64Array()
+var _trail_mesh: ArrayMesh
 var _trail_node: MeshInstance3D
-var _pred_mesh: ImmediateMesh
+var _trail_mat: ShaderMaterial
+var _trail_clock := 0.0
+var _pred_mesh: ArrayMesh
 var _pred_node: MeshInstance3D
+var _pred_timer := 0.0
+var _label_timer := 0.0
 var _trail_timer := 0.0
 var _origin_ground := NAN
 var _follow_index := -1
@@ -56,25 +97,28 @@ var _follow_wanted := -1
 var _static_dirty := true
 var _static_timer := 0.0
 var _last_boxes: Array = []
-var _mat_ok: StandardMaterial3D
-var _mat_bad: StandardMaterial3D
-var _mat_rotor: StandardMaterial3D
-var _mat_nose: StandardMaterial3D
 
 
 class Drone:
 	var id: int
-	var node: Node3D
-	var body: Array[MeshInstance3D] = []
+	var node: Node3D ## Holds the label; the MultiMesh draws the model at its transform.
 	var label: Label3D
 	var sim_pos := Vector3.ZERO ## Sim frame (x east, y north, z up).
 	var target := Vector3.ZERO ## Godot frame.
 	var yaw := 0.0
 	var lean := Vector3.UP ## Godot frame.
 	var ok := true
-	var trail := PackedVector3Array()
+	var trail := PackedVector3Array() ## Line pairs, oldest first.
+	var trail_t := PackedVector2Array() ## Per vertex: (time on the trail clock, 0).
+	var trail_last := Vector3.INF
 	var seen_t := 0.0
 	var pred := PackedVector3Array() ## Predicted Godot positions, nearest horizon first.
+	var vel := Vector3.ZERO ## Sim frame.
+	var vel_t := NAN ## Sim time of vel.
+	var acc := Vector3.ZERO ## Filtered acceleration (sim frame).
+	var still_s := 0.0 ## Sim seconds spent slow near a pad's height.
+	var spin_rate := 0.0
+	var spin_phase := 0.0
 
 
 func setup(p_link: SwarmLink, p_streamer: TerrainStreamer, p_camera: FlyCamera, p_span: float) -> void:
@@ -87,7 +131,7 @@ func setup(p_link: SwarmLink, p_streamer: TerrainStreamer, p_camera: FlyCamera, 
 	link.boxes_received.connect(_on_boxes)
 	link.clock_received.connect(_on_clock)
 	streamer.tile_ready.connect(func(_k: int) -> void: _static_dirty = true)
-	_make_materials()
+	_make_fleet()
 	_hub_root = Node3D.new()
 	_hub_root.name = "Hubs"
 	add_child(_hub_root)
@@ -106,16 +150,17 @@ func setup(p_link: SwarmLink, p_streamer: TerrainStreamer, p_camera: FlyCamera, 
 	_boxes.material_override = box_mat
 	_boxes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_boxes)
-	_trail_mesh = ImmediateMesh.new()
+	_trail_mesh = ArrayMesh.new()
 	_trail_node = MeshInstance3D.new()
 	_trail_node.name = "Trails"
 	_trail_node.mesh = _trail_mesh
-	var trail_mat := StandardMaterial3D.new()
-	trail_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	trail_mat.vertex_color_use_as_albedo = true
-	_trail_node.material_override = trail_mat
+	_trail_mat = ShaderMaterial.new()
+	_trail_mat.shader = trail_shader()
+	_trail_mat.set_shader_parameter("span", TRAIL_POINTS * TRAIL_STEP_S)
+	_trail_node.material_override = _trail_mat
+	_trail_node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(_trail_node)
-	_pred_mesh = ImmediateMesh.new()
+	_pred_mesh = ArrayMesh.new()
 	_pred_node = MeshInstance3D.new()
 	_pred_node.name = "Predictions"
 	_pred_node.mesh = _pred_mesh
@@ -176,6 +221,9 @@ func _on_hello(msg: Dictionary) -> void:
 	origin_lat = float(o.get("lat", 0.0))
 	origin_lon = float(o.get("lon", 0.0))
 	bounds = PackedFloat64Array(msg.get("bounds_m", [0, 0, 0, 0]))
+	_pad_heights = PackedFloat64Array([0.0])
+	for hub: Dictionary in msg.get("hubs", []):
+		_pad_heights.append(float(hub.get("z", 0.0)))
 	_origin_ground = NAN
 	for id: int in _drones:
 		(_drones[id] as Drone).node.queue_free()
@@ -211,17 +259,14 @@ func _on_frame(msg: Dictionary) -> void:
 		var yaw: Variant = v.get("yaw")
 		if yaw != null:
 			d.yaw = float(yaw)
-		var lean: Variant = v.get("lean")
-		if lean is Array and (lean as Array).size() == 3:
-			var l: Array = lean
-			d.lean = Vector3(float(l[0]), float(l[2]), -float(l[1])).normalized()
-		else:
-			d.lean = Vector3.UP
-		var ok := bool(v.get("ok", true))
-		if ok != d.ok or fresh:
-			d.ok = ok
-			for mi in d.body:
-				mi.material_override = _mat_ok if ok else _mat_bad
+		var vel := _vec3(v.get("v"))
+		if vel != Vector3.INF:
+			update_motion(d, vel, sim_t, _near_pad_height(d.sim_pos.z))
+		var lean_sim := _vec3(v.get("lean"))
+		if lean_sim == Vector3.INF and vel != Vector3.INF:
+			lean_sim = d.acc + Vector3(0.0, 0.0, G) # Tier A: what the change in velocity implies.
+		d.lean = lean_from_sim(lean_sim)
+		d.ok = bool(v.get("ok", true))
 		d.seen_t = sim_t
 		seen[id] = true
 	# Drones missing from the frame have landed and left the log, or not started.
@@ -233,6 +278,48 @@ func _on_frame(msg: Dictionary) -> void:
 	_read_predictions(msg)
 	for e: Dictionary in msg.get("ev", []):
 		add_event(e)
+
+
+## [x, y, z] as a Vector3, or Vector3.INF when missing.
+static func _vec3(a: Variant) -> Vector3:
+	if a is Array and (a as Array).size() == 3:
+		return Vector3(float(a[0]), float(a[1]), float(a[2]))
+	return Vector3.INF
+
+
+## Sim-frame thrust direction (lean, or acceleration plus gravity) to a Godot
+## up vector, tilted at most MAX_TILT. Vector3.INF or zero means level.
+static func lean_from_sim(l: Vector3) -> Vector3:
+	if l == Vector3.INF or l.length() < 1e-6:
+		return Vector3.UP
+	var up := Vector3(l.x, l.z, -l.y).normalized()
+	var tilt := up.angle_to(Vector3.UP)
+	if tilt > MAX_TILT:
+		up = Vector3.UP.slerp(up, MAX_TILT / tilt).normalized()
+	return up
+
+
+## Filters the acceleration from successive velocities (as the CesiumJS page
+## does) and counts how long the drone has sat still near a pad. A jump back in
+## time (seek, restart) or a long gap starts over.
+static func update_motion(d: Drone, vel: Vector3, t: float, near_pad: bool) -> void:
+	if not is_nan(d.vel_t) and t > d.vel_t and t - d.vel_t < 2.0:
+		var dt := t - d.vel_t
+		var k := minf(1.0, dt / 0.8)
+		d.acc += k * ((vel - d.vel) / dt - d.acc)
+		d.still_s = d.still_s + dt if near_pad and vel.length() < PARK_SPEED else 0.0
+	else:
+		d.acc = Vector3.ZERO
+		d.still_s = PARK_AFTER_S if near_pad and vel.length() < PARK_SPEED else 0.0
+	d.vel = vel
+	d.vel_t = t
+
+
+func _near_pad_height(z: float) -> bool:
+	for h in _pad_heights:
+		if absf(z - h) < 1.5:
+			return true
+	return _pad_heights.is_empty() and absf(z) < 1.5
 
 
 ## Adds a run event ({t, kind, text, warn}) to the on-screen log.
@@ -296,6 +383,7 @@ func _push_event(text: String) -> void:
 func _process(delta: float) -> void:
 	if link == null:
 		return
+	var t0 := Time.get_ticks_usec()
 	# Rebuild ground-dependent pieces as terrain arrives, at most once a second.
 	_static_timer -= delta
 	if _static_dirty and _static_timer <= 0.0 and not link.hello.is_empty():
@@ -313,78 +401,172 @@ func _process(delta: float) -> void:
 		var q_yaw := Quaternion(Vector3.UP, d.yaw)
 		var q_tilt := Quaternion(Vector3.UP, d.lean) if d.lean.angle_to(Vector3.UP) > 0.001 else Quaternion.IDENTITY
 		d.node.quaternion = d.node.quaternion.slerp(q_tilt * q_yaw, k)
-		# Drones waiting on their pads would stack their labels on the hub's.
-		d.label.visible = show_labels and d.sim_pos.z > 3.0
+		var want := 0.0 if d.still_s >= PARK_AFTER_S else SPIN_RATE
+		d.spin_rate = move_toward(d.spin_rate, want, SPIN_ACCEL * delta)
+		d.spin_phase = fmod(d.spin_phase + d.spin_rate * delta, TAU)
+	_update_fleet()
+	_label_timer -= delta
+	if _label_timer <= 0.0:
+		_label_timer = 0.5
+		_update_labels()
+	_trail_clock += delta
+	_trail_mat.set_shader_parameter("now", _trail_clock)
 	_trail_timer -= delta
 	if _trail_timer <= 0.0:
 		_trail_timer = TRAIL_STEP_S
 		_update_trails()
-	_update_predictions()
+	_pred_timer -= delta
+	if _pred_timer <= 0.0:
+		_pred_timer = 0.1
+		_update_predictions()
 	_update_follow()
+	process_usec = Time.get_ticks_usec() - t0
 
 
-func _update_trails() -> void:
-	_trail_mesh.clear_surfaces()
-	_trail_node.visible = show_trails
-	if not show_trails:
-		return
-	var any := false
+## Writes every shown drone into the MultiMesh buffer: transform (model scaled
+## to drone_span), status colour, rotor phase.
+func _update_fleet() -> void:
+	var mm := _fleet.multimesh
+	var n := 0
+	for id: int in _drones:
+		if (_drones[id] as Drone).node.visible:
+			n += 1
+	if n > mm.instance_count:
+		mm.visible_instance_count = -1
+		mm.instance_count = maxi(n, maxi(64, mm.instance_count * 2))
+		_fleet_buf.resize(mm.instance_count * STRIDE)
+		_fleet_buf.fill(0.0)
+	var i := 0
 	for id: int in _drones:
 		var d: Drone = _drones[id]
 		if not d.node.visible:
 			continue
-		d.trail.append(d.node.position)
-		if d.trail.size() > TRAIL_POINTS:
-			d.trail = d.trail.slice(d.trail.size() - TRAIL_POINTS)
-		if d.trail.size() < 2:
+		pack_instance(_fleet_buf, i, Transform3D(Basis(d.node.quaternion).scaled(Vector3.ONE * _model_scale), d.node.position),
+				COLOR_OK if d.ok else COLOR_BAD_MODEL, d.spin_phase)
+		i += 1
+	mm.buffer = _fleet_buf
+	mm.visible_instance_count = n
+	drawn_count = n
+
+
+## One MultiMesh instance in buf (layout checked against set_instance_* on a
+## real renderer): basis rows with the origin as the 4th column, then the
+## colour, then custom data (r = rotor phase).
+static func pack_instance(buf: PackedFloat32Array, i: int, xf: Transform3D, color: Color, phase: float) -> void:
+	var o := i * STRIDE
+	var b := xf.basis
+	buf[o] = b.x.x
+	buf[o + 1] = b.y.x
+	buf[o + 2] = b.z.x
+	buf[o + 3] = xf.origin.x
+	buf[o + 4] = b.x.y
+	buf[o + 5] = b.y.y
+	buf[o + 6] = b.z.y
+	buf[o + 7] = xf.origin.y
+	buf[o + 8] = b.x.z
+	buf[o + 9] = b.y.z
+	buf[o + 10] = b.z.z
+	buf[o + 11] = xf.origin.z
+	buf[o + 12] = color.r
+	buf[o + 13] = color.g
+	buf[o + 14] = color.b
+	buf[o + 15] = color.a
+	buf[o + 16] = phase
+	buf[o + 17] = 0.0
+	buf[o + 18] = 0.0
+	buf[o + 19] = 0.0
+
+
+## Labels for the max_labels flying drones nearest the camera. Drones waiting
+## on their pads would stack their labels on the hub's.
+func _update_labels() -> void:
+	var cam := camera.global_position if camera != null and camera.is_inside_tree() else Vector3.ZERO
+	var near: Array = []
+	for id: int in _drones:
+		var d: Drone = _drones[id]
+		d.label.visible = false
+		if show_labels and d.node.visible and d.sim_pos.z > 3.0:
+			near.append([d.node.position.distance_squared_to(cam), d])
+	if near.size() > max_labels:
+		near.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+		near.resize(max_labels)
+	for e: Array in near:
+		(e[1] as Drone).label.visible = true
+	label_count = near.size()
+
+
+## Each drone's trail is kept as line pairs with the time each point was laid;
+## the shader fades them by age, so a rebuild only joins the arrays.
+func _update_trails() -> void:
+	_trail_node.visible = show_trails
+	var verts := PackedVector3Array()
+	var times := PackedVector2Array()
+	var cols := PackedColorArray()
+	for id: int in _drones:
+		var d: Drone = _drones[id]
+		if not d.node.visible:
 			continue
-		if not any:
-			_trail_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
-			any = true
-		var col := COLOR_OK if d.ok else COLOR_BAD
-		for i in range(1, d.trail.size()):
-			var a := float(i) / d.trail.size()
-			_trail_mesh.surface_set_color(Color(col, a))
-			_trail_mesh.surface_add_vertex(d.trail[i - 1])
-			_trail_mesh.surface_set_color(Color(col, a))
-			_trail_mesh.surface_add_vertex(d.trail[i])
-	if any:
-		_trail_mesh.surface_end()
+		var p := d.node.position
+		if d.trail_last != Vector3.INF:
+			d.trail.append(d.trail_last)
+			d.trail.append(p)
+			d.trail_t.append(Vector2(_trail_clock - TRAIL_STEP_S, 0.0))
+			d.trail_t.append(Vector2(_trail_clock, 0.0))
+			var keep := (TRAIL_POINTS - 1) * 2
+			if d.trail.size() > keep:
+				d.trail = d.trail.slice(d.trail.size() - keep)
+				d.trail_t = d.trail_t.slice(d.trail_t.size() - keep)
+		d.trail_last = p
+		if not show_trails or d.trail.is_empty():
+			continue
+		verts.append_array(d.trail)
+		times.append_array(d.trail_t)
+		var c := PackedColorArray()
+		c.resize(d.trail.size())
+		c.fill(COLOR_OK if d.ok else COLOR_BAD)
+		cols.append_array(c)
+	_trail_mesh.clear_surfaces()
+	if verts.is_empty():
+		return
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_TEX_UV] = times
+	arrays[Mesh.ARRAY_COLOR] = cols
+	_trail_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
 
 
 ## A line from each drone through its predicted positions, with a small
-## cross at each horizon, fading with time ahead.
+## cross at each horizon, fading with time ahead. Rebuilt 10 times a second.
 func _update_predictions() -> void:
-	_pred_mesh.clear_surfaces()
 	_pred_node.visible = show_predictions
+	_pred_mesh.clear_surfaces()
 	if not show_predictions:
 		return
-	var any := false
+	var verts := PackedVector3Array()
+	var cols := PackedColorArray()
 	var col := Color(0.4, 0.9, 1.0)
+	var s := 2.0 + drone_span * 0.3
 	for id: int in _drones:
 		var d: Drone = _drones[id]
 		if d.pred.is_empty() or not d.node.visible:
 			continue
-		if not any:
-			_pred_mesh.surface_begin(Mesh.PRIMITIVE_LINES)
-			any = true
 		var prev := d.node.position
 		for i in d.pred.size():
-			var a := 1.0 - 0.25 * i
+			var c := Color(col, 1.0 - 0.25 * i)
 			var p := d.pred[i]
-			_pred_mesh.surface_set_color(Color(col, a))
-			_pred_mesh.surface_add_vertex(prev)
-			_pred_mesh.surface_set_color(Color(col, a))
-			_pred_mesh.surface_add_vertex(p)
-			var s := 2.0 + drone_span * 0.3
-			for axis: Vector3 in [Vector3.RIGHT, Vector3.UP, Vector3.BACK]:
-				_pred_mesh.surface_set_color(Color(col, a))
-				_pred_mesh.surface_add_vertex(p - axis * s)
-				_pred_mesh.surface_set_color(Color(col, a))
-				_pred_mesh.surface_add_vertex(p + axis * s)
+			verts.append_array(PackedVector3Array([prev, p, p - Vector3.RIGHT * s, p + Vector3.RIGHT * s,
+					p - Vector3.UP * s, p + Vector3.UP * s, p - Vector3.BACK * s, p + Vector3.BACK * s]))
+			for j in 8:
+				cols.append(c)
 			prev = p
-	if any:
-		_pred_mesh.surface_end()
+	if verts.is_empty():
+		return
+	var arrays := []
+	arrays.resize(Mesh.ARRAY_MAX)
+	arrays[Mesh.ARRAY_VERTEX] = verts
+	arrays[Mesh.ARRAY_COLOR] = cols
+	_pred_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_LINES, arrays)
 
 
 func _update_follow() -> void:
@@ -444,6 +626,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			show_trails = not show_trails
 		KEY_L:
 			show_labels = not show_labels
+			_label_timer = 0.0
 		KEY_N:
 			show_predictions = not show_predictions
 		KEY_F:
@@ -467,63 +650,35 @@ func following_text() -> String:
 
 # ---------------------------------------------------------------- building
 
-func _make_materials() -> void:
-	_mat_ok = StandardMaterial3D.new()
-	_mat_ok.albedo_color = COLOR_OK
-	_mat_ok.roughness = 0.6
-	_mat_bad = StandardMaterial3D.new()
-	_mat_bad.albedo_color = COLOR_BAD
-	_mat_bad.roughness = 0.6
-	_mat_bad.emission_enabled = true
-	_mat_bad.emission = COLOR_BAD * 0.4
-	_mat_rotor = StandardMaterial3D.new()
-	_mat_rotor.albedo_color = Color(0.1, 0.1, 0.1, 0.35)
-	_mat_rotor.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-	_mat_nose = StandardMaterial3D.new()
-	_mat_nose.albedo_color = Color(1.0, 0.55, 0.0)
+## The MultiMesh that draws every drone. The model's status-coloured parts
+## take the instance colour; its rotors turn by the instance's custom data.
+func _make_fleet() -> void:
+	var model := DroneModel.load_model(model_path)
+	_model_source = model["source"]
+	_model_scale = drone_span / maxf(float(model["span"]), 0.01)
+	_fleet = MultiMeshInstance3D.new()
+	_fleet.name = "Drones"
+	var mm := MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.use_custom_data = true
+	mm.mesh = model["mesh"]
+	_fleet.multimesh = mm
+	# Like the page: no drone shadows, which would cost a shadow pass per cascade.
+	_fleet.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_fleet)
 
 
-## A small quadrotor with its nose along +X, sized by drone_span.
+func model_source() -> String:
+	return _model_source
+
+
+## The drone's label node. The MultiMesh draws the model at its transform.
 func _make_drone(id: int) -> Drone:
 	var d := Drone.new()
 	d.id = id
 	var root := Node3D.new()
 	root.name = "Drone_%d" % id
-	var s := drone_span / 0.75 # Model is built at x500 scale (0.75 m span).
-	var body := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(0.3, 0.12, 0.22) * s
-	body.mesh = bm
-	root.add_child(body)
-	d.body.append(body)
-	var arm_len := 0.53 * s
-	for angle in [PI / 4.0, -PI / 4.0]:
-		var arm := MeshInstance3D.new()
-		var am := BoxMesh.new()
-		am.size = Vector3(arm_len, 0.045 * s, 0.045 * s)
-		arm.mesh = am
-		arm.rotation.y = angle
-		root.add_child(arm)
-		d.body.append(arm)
-	for i in 4:
-		var a := PI / 4.0 + i * PI / 2.0
-		var hub_pos := Vector3(cos(a), 0.0, sin(a)) * arm_len * 0.5
-		var rotor := MeshInstance3D.new()
-		var cm := CylinderMesh.new()
-		cm.top_radius = 0.12 * s
-		cm.bottom_radius = 0.12 * s
-		cm.height = 0.005 * s
-		rotor.mesh = cm
-		rotor.material_override = _mat_rotor
-		rotor.position = hub_pos + Vector3(0.0, 0.05 * s, 0.0)
-		root.add_child(rotor)
-	var nose := MeshInstance3D.new()
-	var nm := BoxMesh.new()
-	nm.size = Vector3(0.06, 0.05, 0.06) * s
-	nose.mesh = nm
-	nose.material_override = _mat_nose
-	nose.position = Vector3(0.13 * s, 0.0, 0.0)
-	root.add_child(nose)
 	var label := Label3D.new()
 	label.text = str(id)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
@@ -532,15 +687,30 @@ func _make_drone(id: int) -> Drone:
 	label.font_size = 24
 	label.outline_size = 6
 	label.no_depth_test = true
-	label.position = Vector3(0.0, 0.25 * s + 1.0, 0.0)
+	label.visible = false
+	label.position = Vector3(0.0, drone_span * 0.45 + 1.0, 0.0)
 	root.add_child(label)
 	d.label = label
 	d.node = root
-	for mi in d.body:
-		mi.material_override = _mat_ok
 	add_child(root)
 	_drones[id] = d
 	return d
+
+
+## Trails fade by age: UV.x is the time each point was laid on the trail clock.
+static func trail_shader() -> Shader:
+	var sh := Shader.new()
+	sh.code = """
+shader_type spatial;
+render_mode unshaded, blend_mix, cull_disabled, depth_draw_never;
+uniform float now;
+uniform float span = 45.0;
+void fragment() {
+	ALBEDO = COLOR.rgb;
+	ALPHA = COLOR.a * clamp(1.0 - (now - UV.x) / span, 0.0, 1.0);
+}
+"""
+	return sh
 
 
 ## Hubs, pads, no-fly volumes and the world bounds. Rebuilt when terrain
