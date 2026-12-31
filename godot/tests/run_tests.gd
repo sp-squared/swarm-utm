@@ -29,6 +29,9 @@ func _initialize() -> void:
 	_test_splat_spec()
 	_test_imagery_detail_config()
 	_test_world_messages()
+	_test_timeline()
+	_test_event_list()
+	_test_recorder_math()
 	_run_async_tests()
 
 
@@ -678,6 +681,71 @@ func _test_world_messages() -> void:
 	check(is_equal_approx(g.r, 0.55 + 0.25 * 0.545) and is_equal_approx(g.b, g.r * 0.92), "Gazebo grey for 12345")
 	check(is_equal_approx(SwarmLayers.gazebo_shade(-77).r, 0.55 + 0.25 * 0.403), "Gazebo grey for a negative id")
 	check(SwarmLink.open_ring([[1, 2], [3, 4]]).size() == 2, "open ring stays open")
+
+
+func _test_timeline() -> void:
+	check(SwarmTimeline.span_of({"mode": "replay", "span": [10.0, 610.0]}) == PackedFloat64Array([10.0, 610.0]), "replay span")
+	check(SwarmTimeline.span_of({"mode": "live", "span": [0.0, 10.0]}).is_empty(), "live has no timeline")
+	check(SwarmTimeline.span_of({"mode": "replay", "span": [5.0, 5.0]}).is_empty(), "empty span has no timeline")
+	check(is_equal_approx(SwarmTimeline.x_to_t(250.0, 1000.0, 100.0, 500.0), 200.0), "x to t")
+	check(is_equal_approx(SwarmTimeline.x_to_t(-5.0, 1000.0, 100.0, 500.0), 100.0)
+			and is_equal_approx(SwarmTimeline.x_to_t(2000.0, 1000.0, 100.0, 500.0), 500.0), "x to t clamps")
+	check(is_equal_approx(SwarmTimeline.t_to_x(300.0, 1000.0, 100.0, 500.0), 500.0), "t to x")
+	var ev: Array = [{"t": 50.0, "warn": false}, {"t": 10.0, "warn": true}, {"t": 120.0, "warn": true}]
+	var all := SwarmTimeline.times_of(ev)
+	check(all == PackedFloat64Array([10.0, 50.0, 120.0]), "event times sorted (%s)" % str(all))
+	check(SwarmTimeline.times_of(ev, "t", true) == PackedFloat64Array([10.0, 120.0]), "warnings only")
+	check(SwarmTimeline.times_of([{"t0": 7.0}, {"t0": 3.0}], "t0") == PackedFloat64Array([3.0, 7.0]), "LoS start times")
+	# From t = 0: next is the 10 s event, landing 3 s before it.
+	var j := SwarmTimeline.jump_target(all, 0.0, true, 0.0, 200.0)
+	check(is_equal_approx(j[0], 7.0) and is_equal_approx(j[1], 10.0), "next event from the start (%s)" % str(j))
+	# After that jump (t = 7), next goes on to 50 s, not 10 s again; previous from 47 goes back to 10 s.
+	j = SwarmTimeline.jump_target(all, 7.0, true, 0.0, 200.0)
+	check(is_equal_approx(j[1], 50.0), "next event moves on (%s)" % str(j))
+	j = SwarmTimeline.jump_target(all, 47.0, false, 0.0, 200.0)
+	check(is_equal_approx(j[1], 10.0) and is_equal_approx(j[0], 7.0), "previous event (%s)" % str(j))
+	check(is_nan(SwarmTimeline.jump_target(all, 117.0, true, 0.0, 200.0)[0]), "no event after the last")
+	check(is_nan(SwarmTimeline.jump_target(all, 0.0, false, 0.0, 200.0)[0]), "no event before the first")
+	# An event in the first seconds lands on the start of the span, not before it.
+	j = SwarmTimeline.jump_target(PackedFloat64Array([101.0]), 90.0, true, 100.0, 200.0)
+	check(is_equal_approx(j[0], 100.0) and is_equal_approx(j[1], 101.0), "jump clamps to the span (%s)" % str(j))
+	check(SwarmTimeline.event_near(ev, 49.0, 2.0).get("t") == 50.0, "event near a time")
+	check(SwarmTimeline.event_near(ev, 80.0, 2.0).is_empty(), "no event near")
+	check(SwarmTimeline.event_near([{"t0": 30.0, "a": 1}], 30.5, 1.0).get("a") == 1, "LoS near a time")
+	check(SwarmTimeline.clock_text(3725.9) == "1:02:05" and SwarmTimeline.clock_text(-3.0) == "0:00:00", "clock text")
+
+
+func _test_event_list() -> void:
+	var link := SwarmLink.new()
+	link.set_event_list({"type": "events", "ev": [{"t": 9.0, "text": "b"}, {"t": 2.0, "text": "a"}, "junk"],
+			"los": [{"t0": 30.0, "a": 1, "b": 2}, {"t0": 12.0, "a": 0, "b": 3}]})
+	check(link.has_event_list and link.run_events.size() == 2 and float(link.run_events[0]["t"]) == 2.0, "event list sorted")
+	check(link.run_los.size() == 2 and float(link.run_los[0]["t0"]) == 12.0, "LoS list sorted")
+	# Without the server's list, events from frames are kept once each.
+	var seen := SwarmLink.new()
+	seen.add_seen_events([{"t": 5.0, "text": "x"}, {"t": 1.0, "text": "y"}])
+	seen.add_seen_events([{"t": 5.0, "text": "x"}, {"t": 5.0, "text": "z"}])
+	check(seen.run_events.size() == 3 and float(seen.run_events[0]["t"]) == 1.0 and not seen.has_event_list,
+			"seen events deduplicated and sorted (%d)" % seen.run_events.size())
+	link.free()
+	seen.free()
+
+
+func _test_recorder_math() -> void:
+	var span := PackedFloat64Array([100.0, 700.0])
+	check(SwarmRecorder.record_range(span, NAN, NAN) == PackedFloat64Array([100.0, 700.0]), "record the whole run")
+	check(SwarmRecorder.record_range(span, 50.0, 900.0) == PackedFloat64Array([100.0, 700.0]), "record range clamps")
+	check(SwarmRecorder.record_range(span, 300.0, 200.0) == PackedFloat64Array([300.0, 300.0]), "record range ordered")
+	# 60 video frames per second at x2: each frame moves the replay 1/30 s, rounded to the server's 1 ms.
+	var t := 100.0
+	for i in 60:
+		t = SwarmRecorder.next_time(t, 1.0 / 60.0, 2.0)
+	check(absf(t - 102.0) < 0.02, "60 frames at x2 = 2 s of sim time (%f)" % t)
+	check(is_equal_approx(SwarmRecorder.next_time(1.0, 1.0 / 60.0, 1.0), 1.017), "frame time rounded to 1 ms")
+	var ev: Array = [{"t": 1.0}, {"t": 2.0}, {"t": 2.5}, {"t": 4.0}]
+	var b := SwarmRecorder.events_between(ev, 1.0, 2.5)
+	check(b.size() == 2 and float(b[0]["t"]) == 2.0 and float(b[1]["t"]) == 2.5, "events in (a, b]")
+	check(SwarmRecorder.movie_path().is_empty(), "not in Movie Maker mode in tests")
 
 
 func _test_orbit_math() -> void:

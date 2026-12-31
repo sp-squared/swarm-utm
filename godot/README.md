@@ -88,6 +88,7 @@ godot --path . -- --world=../data/worlds/mini_town     # another world's buildin
 godot --path . -- --no-world --no-imagery-detail --no-shadows
 godot --path . -- --preset=p51                         # lighter settings (ThinkPad P51); other flags still override
 godot --path . -- --msaa=0 --shadow-splits=1 --splat-backend=Raster
+godot --path . --write-movie run.avi -- --swarm --record-from=600 --record-to=900 --record-speed=4   # replay to video
 ```
 
 `--offline` uses only tiles already in the cache. `--elevation-url=` and
@@ -153,6 +154,8 @@ scripts/fly_camera.gd, hud.gd
 scripts/swarm/swarm_link.gd WebSocket client for the twin feed (swarm_sim/cesium/protocol.py)
 scripts/swarm/swarm_view.gd Drones, trails, predictions, hubs, no-fly volumes, bounds, intent boxes, replay keys
 scripts/swarm/swarm_layers.gd OSM buildings and the GIS layers
+scripts/swarm/swarm_timeline.gd Replay timeline: click to seek, jumps to events and losses of separation
+scripts/swarm/swarm_recorder.gd Records a replay to video with Movie Maker (--write-movie)
 shaders/terrain.gdshader
 tests/run_tests.gd          Offline unit tests
 ```

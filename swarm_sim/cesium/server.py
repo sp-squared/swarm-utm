@@ -321,7 +321,7 @@ async def serve_replay(scene: Scene, host: str, port: int, fps: float = 20.0, sp
                        layers: list | None = None, t_start: float | None = None):
     span = Playback(scene, speed, t_start)
     air_hello = protocol.hello(scene.air, (span.t0, span.t1), "replay", fps)    # type: ignore[arg-type]
-    extra = _after_hello(scene)
+    extra = (*_after_hello(scene), protocol.dumps(protocol.events_msg(scene.events, scene.los)))
     async with _serve_fn()(lambda ws: _serve_replay(ws, scene, fps, speed, air_hello, layers, t_start, extra), host, port):
         if ready:
             ready.set()

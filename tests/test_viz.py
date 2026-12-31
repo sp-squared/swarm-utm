@@ -158,6 +158,17 @@ def test_scene_interpolates_and_judges(run_dir):
     assert [e.kind for e in f.events] == ["alert"] and f.events[0].warn     # events since the 4.5 s frame
 
 
+def test_scene_reads_los_from_events_json(run_dir, tmp_path):
+    run, worlds = run_dir
+    assert Scene.from_run(run, worlds).los == []                       # PX4 runs write no events.json
+    copy = tmp_path / "with_events"
+    shutil.copytree(run, copy)
+    los = [{"a": 1, "b": 0, "t_start": 9.0, "t_end": 11.0, "min_dist_m": 12.5, "terminal": False},
+           {"a": 0, "b": 1, "t_start": 3.0, "t_end": 3.5, "min_dist_m": 25.0, "terminal": True}]
+    (copy / "events.json").write_text(json.dumps({"los": los, "intrusions": {}, "status": []}))
+    assert [e["t_start"] for e in Scene.from_run(copy, worlds).los] == [3.0, 9.0]
+
+
 def test_scene_intents_in_force(run_dir):
     run, worlds = run_dir
     sc = Scene.from_run(run, worlds)

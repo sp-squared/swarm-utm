@@ -14,6 +14,11 @@ var _attribution: Label
 var _timer := 0.0
 
 
+## Shows or hides the stats text (the recorder hides it for a clean video).
+func set_stats_visible(on: bool) -> void:
+	_label.visible = on
+
+
 func _ready() -> void:
 	_label = Label.new()
 	_label.position = Vector2(12, 10)
@@ -69,6 +74,7 @@ func _process(delta: float) -> void:
 				swarm.following_text()],
 			"P play/pause   R restart   , . seek 30 s   [ ] speed   F follow drone   B boxes   T trails   L labels   N predictions (%d)   O buildings (%d)" % [
 				swarm.predicted_count, swarm_layers.building_count() if swarm_layers != null else 0],
+			"Timeline (replay): click or drag to seek   X / Z next / previous event (Shift: warnings only)   M / Shift+M next / previous loss of separation",
 		])
 		if swarm_layers != null:
 			lines.append_array(PackedStringArray(swarm_layers.legend))

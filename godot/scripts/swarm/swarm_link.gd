@@ -4,8 +4,10 @@ extends Node
 ## the same stream the CesiumJS page reads, from `scripts/cesium_view.py`
 ## (replay) or `run_twin.py --cesium` (live).
 ##
-## Server -> client: hello (once), buildings (once, after hello), frame (every
-## tick), boxes (about 1 Hz), clock (replay only), layers (GIS, with --gis). Client -> server (replay only):
+## Server -> client: hello (once), buildings (once, after hello), events (once,
+## replay only: every event of the run and its loss-of-separation list), frame
+## (every tick), boxes (about 1 Hz), clock (replay only), layers (GIS, with
+## --gis). Client -> server (replay only):
 ## {"cmd": "play" | "pause" | "seek" | "speed" | "restart", "t": s, "speed": x}.
 ##
 ## load_world() gives the same hello and buildings messages from a world's
@@ -20,6 +22,7 @@ signal boxes_received(msg: Dictionary)
 signal clock_received(msg: Dictionary)
 signal layers_received(msg: Dictionary)
 signal buildings_received(msg: Dictionary)
+signal events_received(msg: Dictionary)
 
 var url := "ws://127.0.0.1:8765"
 ## Seconds between reconnect attempts (0 = never reconnect).
@@ -31,6 +34,17 @@ var buildings: Dictionary = {}
 var layers: Array[Dictionary] = []
 ## airspace.json shown while no feed is connected, or "".
 var world_file := ""
+## The run's events, sorted by t: [{t, kind, text, warn}]. From the server's
+## events message (replay); without one (live, or an older server), the events
+## frames have brought so far.
+var run_events: Array[Dictionary] = []
+## The run's loss-of-separation events from the plant's truth, sorted by t0:
+## [{t0, t1, a, b, d, terminal}]. Empty for live feeds and PX4 runs.
+var run_los: Array[Dictionary] = []
+## True once the server sent the whole event list (so run_events is complete).
+var has_event_list := false
+## Newest frame, kept for the recorder.
+var last_frame: Dictionary = {}
 
 var _ws := WebSocketPeer.new()
 var _state := WebSocketPeer.STATE_CLOSED
@@ -144,6 +158,12 @@ func _open() -> void:
 
 
 func _process(delta: float) -> void:
+	poll(delta)
+
+
+## Reads the socket and emits what arrived. Called every frame; the recorder
+## also calls it in a loop while it waits for a frame.
+func poll(delta: float = 0.0) -> void:
 	if not _started:
 		return
 	_ws.poll()
@@ -175,6 +195,10 @@ func _process(delta: float) -> void:
 					hello = d
 					buildings = {}
 					layers.clear()
+					run_events.clear()
+					run_los.clear()
+					has_event_list = false
+					last_frame = {}
 					hello_received.emit(d)
 				"frame":
 					stats["frames"] += 1
@@ -182,6 +206,8 @@ func _process(delta: float) -> void:
 					var ev: Variant = d.get("ev", [])
 					if ev is Array:
 						events.append_array(ev)
+						if not has_event_list:
+							add_seen_events(ev)
 				"boxes":
 					stats["boxes"] += 1
 					boxes_received.emit(d)
@@ -193,15 +219,68 @@ func _process(delta: float) -> void:
 				"buildings":
 					buildings = d
 					buildings_received.emit(d)
+				"events":
+					set_event_list(d)
+					events_received.emit(d)
 				_:
 					stats["bad"] += 1
 		if not newest_frame.is_empty():
 			newest_frame["ev"] = events # Events from frames that were skipped too.
+			last_frame = newest_frame
 			frame_received.emit(newest_frame)
 	elif st == WebSocketPeer.STATE_CLOSED and reconnect_s > 0.0:
 		_retry_in -= delta
 		if _retry_in <= 0.0:
 			_open()
+
+
+## Takes the server's events message as the run's event list.
+func set_event_list(msg: Dictionary) -> void:
+	run_events.clear()
+	for e: Variant in msg.get("ev", []):
+		if e is Dictionary:
+			run_events.append(e)
+	run_events.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a.get("t", 0.0)) < float(b.get("t", 0.0)))
+	run_los.clear()
+	for e: Variant in msg.get("los", []):
+		if e is Dictionary:
+			run_los.append(e)
+	run_los.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a.get("t0", 0.0)) < float(b.get("t0", 0.0)))
+	has_event_list = true
+
+
+## Without the server's list: keeps the events frames bring, once each, sorted.
+func add_seen_events(ev: Array) -> void:
+	for e: Variant in ev:
+		if not e is Dictionary:
+			continue
+		var d: Dictionary = e
+		var dup := false
+		for k in range(run_events.size() - 1, -1, -1):
+			var r := run_events[k]
+			if float(r.get("t", 0.0)) < float(d.get("t", 0.0)) - 1e-6:
+				break
+			if is_equal_approx(float(r.get("t", 0.0)), float(d.get("t", 0.0))) and str(r.get("text", "")) == str(d.get("text", "")):
+				dup = true
+				break
+		if not dup:
+			run_events.append(d)
+	run_events.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a.get("t", 0.0)) < float(b.get("t", 0.0)))
+
+
+## Polls the socket until a frame at sim time t (within 1 ms) has arrived, or
+## until timeout_ms. Blocks the main thread: only the recorder uses it, while
+## Movie Maker keeps the video's clock still.
+func wait_for_frame(t: float, timeout_ms: int = 3000) -> bool:
+	var deadline := Time.get_ticks_msec() + timeout_ms
+	while true:
+		poll()
+		if not last_frame.is_empty() and absf(float(last_frame.get("t", -1e9)) - t) < 1e-3:
+			return true
+		if Time.get_ticks_msec() >= deadline or not is_open():
+			return false
+		OS.delay_msec(2)
+	return false
 
 
 ## Replay controls. Live servers ignore them.

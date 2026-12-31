@@ -77,6 +77,22 @@ def test_boxes_message_caps_and_filters():
     assert all(b["cert"] for b in protocol.boxes_msg(1.0, iv, certified_only=True)["b"])
 
 
+def test_events_message_sorted_and_capped(air, monkeypatch):
+    sc = make_scene(air)
+    sc.feed("/twin/replan", 2.0, {"vid": 0, "status": "contingent", "hover_s": 4})
+    los = [{"a": 2, "b": 1, "t_start": 7.0, "t_end": 9.5, "min_dist_m": 14.04, "terminal": False, "x": 1.0},
+           {"a": 0, "b": 1, "t_start": 4.0, "min_dist_m": 20.0, "terminal": True}]
+    m = protocol.events_msg(sc.events, los)
+    assert m["type"] == "events"
+    assert [(e["t"], e["kind"], e["warn"]) for e in m["ev"]] == [(2.0, "replan", True), (5.0, "alert", False)]
+    assert m["los"] == [{"t0": 4.0, "t1": 4.0, "a": 0, "b": 1, "d": 20.0, "terminal": True},
+                        {"t0": 7.0, "t1": 9.5, "a": 2, "b": 1, "d": 14.0, "terminal": False}]
+    assert protocol.events_msg([], None) == {"type": "events", "ev": [], "los": []}
+    monkeypatch.setattr(protocol, "MAX_EVENTS", 1)
+    m = protocol.events_msg(sc.events, los)
+    assert len(m["ev"]) == 1 and m["ev"][0]["t"] == 2.0 and len(m["los"]) == 1 and m["los"][0]["t0"] == 4.0
+
+
 def test_parse_command_rejects_junk():
     assert protocol.parse_command('{"cmd":"seek","t":12}') == {"cmd": "seek", "t": 12.0}
     assert protocol.parse_command('{"cmd":"rm -rf"}') is None
@@ -165,6 +181,8 @@ def test_replay_server_end_to_end(air):
             assert first["type"] == "hello" and first["mode"] == "replay" and first["span"] == [0.0, 10.0]
             second = json.loads(await asyncio.wait_for(ws.recv(), 5))
             assert second["type"] == "buildings" and len(second["b"]) == len(air.buildings)
+            third = json.loads(await asyncio.wait_for(ws.recv(), 5))
+            assert third["type"] == "events" and [e["kind"] for e in third["ev"]] == ["alert"] and third["los"] == []
             await ws.send(json.dumps({"cmd": "seek", "t": 6}))
             for _ in range(60):
                 m = json.loads(await asyncio.wait_for(ws.recv(), 5))
