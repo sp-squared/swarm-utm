@@ -75,6 +75,8 @@ The most useful settings:
 | `cache_enabled`, `dir` | true, `user://tile_cache` | Disk cache |
 | `[swarm] enabled`, `url` | true, `ws://127.0.0.1:8765` | Twin feed (see docs/godot.md) |
 | `drone_span_m` | 6.0 | Drawn drone size (0.75 is a real x500) |
+| `drone_model` | `res://models/x500.glb` | Drone glTF; `rotor*` / `prop*` nodes spin (docs/godot.md) |
+| `drone_labels_max` | 60 | Drone labels shown, nearest the camera first |
 | `[swarm] world` | `../data/worlds/redlands_downtown` | World folder whose buildings, hubs and no-fly volumes show without a feed |
 
 Command-line overrides (put them after `--`):
@@ -87,6 +89,8 @@ godot --path . -- --detail-url=C:/tiles/{z}/{x}/{y}.png
 godot --path . -- --world=../data/worlds/mini_town     # another world's buildings, no feed
 godot --path . -- --no-world --no-imagery-detail --no-shadows
 godot --path . -- --preset=p51                         # lighter settings (ThinkPad P51); other flags still override
+godot --path . -- --preset=p51 --swarm-bench=200       # frame rate with 200 made-up drones, no twin needed
+godot --path . -- --drone-model=C:/models/quad.glb --drone-span=0.75 --drone-labels=20
 godot --path . -- --msaa=0 --shadow-splits=1 --splat-backend=Raster
 godot --path . --write-movie run.avi -- --swarm --record-from=600 --record-to=900 --record-speed=4   # replay to video
 ```
@@ -152,7 +156,11 @@ scripts/tile_mesh_builder.gd Height decoding and mesh building
 scripts/geo.gd, geo_frame.gd Web Mercator math and the local frame
 scripts/fly_camera.gd, hud.gd
 scripts/swarm/swarm_link.gd WebSocket client for the twin feed (swarm_sim/cesium/protocol.py)
-scripts/swarm/swarm_view.gd Drones, trails, predictions, hubs, no-fly volumes, bounds, intent boxes, replay keys
+scripts/swarm/swarm_view.gd Drones (one MultiMesh), trails, predictions, hubs, no-fly volumes, bounds, intent boxes, replay keys
+scripts/swarm/drone_model.gd The x500 model, glTF loading and merging, the prop shader
+scripts/swarm/swarm_bench.gd --swarm-bench: frame rate with a made-up swarm
+models/x500.glb             Default drone model (written by tools/export_x500.gd)
+tools/export_x500.gd        Writes models/x500.glb from drone_model.gd
 scripts/swarm/swarm_layers.gd OSM buildings and the GIS layers
 scripts/swarm/swarm_timeline.gd Replay timeline: click to seek, jumps to events and losses of separation
 scripts/swarm/swarm_recorder.gd Records a replay to video with Movie Maker (--write-movie)
