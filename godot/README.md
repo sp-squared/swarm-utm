@@ -60,7 +60,10 @@ The most useful settings:
 | `[detail] url` | `res://dem_tiles/{z}/{x}/{y}.png` | 1 m tiles from `scripts/build_dem_tiles.py`; off when the folder is missing |
 | `[detail] mesh_max_zoom` | 19 | Finest mesh inside the detail area (about 1 m between vertices) |
 | `[imagery_detail] url` | `res://naip_tiles/{z}/{x}/{y}.jpg` | 0.5 m NAIP tiles from scripts/build_naip_tiles.py, used inside their bounds; off without the folder |
+| `[quality] preset` | `""` | `"p51"`: lighter settings for a 4 GB laptop GPU, applied over the values below (see docs/godot.md) |
+| `[quality] msaa` | 2 | 3D anti-aliasing: 0, 2, 4 or 8 |
 | `[lighting] shadows`, `shadow_distance_m` | true, 2000 | Sun shadows (buildings on the ground) |
+| `[lighting] shadow_splits` | 4 | Shadow cascades: 4, 2 or 1 (cheapest) |
 | `[collision] enabled`, `radius_m` | true, 600 | Height-map collision on the drawn ground near the camera |
 | `[splats] items` | `[]` | Gaussian splats placed by lat/lon (GDGS plugin, see docs/godot.md) |
 | `lod_factor` | 2.0 | Higher = more detail and more tiles |
@@ -83,6 +86,8 @@ godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   # a Gau
 godot --path . -- --detail-url=C:/tiles/{z}/{x}/{y}.png
 godot --path . -- --world=../data/worlds/mini_town     # another world's buildings, no feed
 godot --path . -- --no-world --no-imagery-detail --no-shadows
+godot --path . -- --preset=p51                         # lighter settings (ThinkPad P51); other flags still override
+godot --path . -- --msaa=0 --shadow-splits=1 --splat-backend=Raster
 ```
 
 `--offline` uses only tiles already in the cache. `--elevation-url=` and
@@ -155,8 +160,8 @@ tests/run_tests.gd          Offline unit tests
 ## Tests and benchmark
 
 ```
-# Offline unit tests (tile math, decoding, meshes, LOD selection, cache, config, swarm frames,
-# 1 m detail with fallback, shared imagery, collision, splat loading and placement)
+# Offline unit tests (tile math, decoding, meshes, LOD selection, cache, config and presets, swarm frames,
+# 1 m detail with fallback, shared imagery, collision, splat loading and placement). CI runs these.
 godot --headless --path . --import
 godot --headless --path . -s res://tests/run_tests.gd
 

@@ -20,6 +20,7 @@ func _initialize() -> void:
 	_test_quadtree_selection()
 	_test_cache_round_trip()
 	_test_config()
+	_test_quality_preset()
 	_test_swarm_frames()
 	_test_swarm_layers()
 	_test_ancestor_window()
@@ -228,6 +229,48 @@ func _test_config() -> void:
 			"command-line overrides")
 	cfg.https_proxy = "http://proxy.example:3128"
 	check(cfg.resolve_proxy() == ["proxy.example", 3128], "proxy parsing")
+
+
+func _test_quality_preset() -> void:
+	var cfg := TerrainConfig.load_from("res://terrain_config.cfg")
+	check(cfg.preset == "" and cfg.msaa == 2 and cfg.shadow_splits == 4 and cfg.splat_backend == ""
+			and is_equal_approx(cfg.lod_factor, 2.0) and is_equal_approx(cfg.collision_radius_m, 600.0),
+			"shipped config has no preset")
+	check(cfg.msaa_mode() == Viewport.MSAA_2X and cfg.shadow_mode() == DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS,
+			"default MSAA 2x and four shadow cascades")
+	check(cfg.apply_preset("p51"), "p51 preset exists")
+	cfg._validate()
+	check(cfg.preset == "p51" and is_equal_approx(cfg.lod_factor, 1.5) and cfg.max_loaded_tiles == 600
+			and cfg.meshes_per_frame == 2 and cfg.msaa == 0 and cfg.shadow_splits == 1
+			and is_equal_approx(cfg.shadow_distance_m, 800.0) and is_equal_approx(cfg.collision_radius_m, 300.0)
+			and cfg.splat_backend == "Raster", "p51 preset values")
+	check(cfg.msaa_mode() == Viewport.MSAA_DISABLED and cfg.shadow_mode() == DirectionalLight3D.SHADOW_ORTHOGONAL,
+			"p51: MSAA off, one shadow cascade")
+	check(cfg.shadows and cfg.collision_enabled and cfg.mesh_segments == 64,
+			"p51 keeps shadows, collision and mesh detail on")
+	# Command-line flags override the preset wherever they stand.
+	var c2 := TerrainConfig.load_from("res://terrain_config.cfg")
+	c2.apply_cmdline(PackedStringArray(["--lod-factor=2.5", "--preset=p51", "--msaa=4", "--no-shadows"]))
+	check(c2.preset == "p51" and is_equal_approx(c2.lod_factor, 2.5) and c2.msaa == 4 and not c2.shadows
+			and c2.shadow_splits == 1, "flags override the preset")
+	# An unknown name changes nothing.
+	var c3 := TerrainConfig.load_from("res://terrain_config.cfg")
+	check(not c3.apply_preset("p99") and c3.preset == "" and is_equal_approx(c3.lod_factor, 2.0), "unknown preset ignored")
+	# Odd values snap to the nearest supported ones.
+	c3.apply_cmdline(PackedStringArray(["--msaa=3", "--shadow-splits=3", "--splat-backend=Fast"]))
+	check(c3.msaa == 2 and c3.shadow_splits == 2 and c3.splat_backend == ""
+			and c3.shadow_mode() == DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS, "quality values snap")
+	# A preset in the file wins over the file's own lines.
+	var path := "user://test_preset.cfg"
+	var file := ConfigFile.new()
+	file.set_value("quality", "preset", "p51")
+	file.set_value("streaming", "lod_factor", 3.0)
+	file.set_value("collision", "radius_m", 900.0)
+	file.save(path)
+	var c4 := TerrainConfig.load_from(path)
+	check(c4.preset == "p51" and is_equal_approx(c4.lod_factor, 1.5) and is_equal_approx(c4.collision_radius_m, 300.0),
+			"preset in the file applies over its values")
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
 
 
 func _test_swarm_frames() -> void:

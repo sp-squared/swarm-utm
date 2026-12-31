@@ -41,7 +41,8 @@ func _process(delta: float) -> void:
 	var ll := streamer.frame.local_to_lonlat(camera.global_position)
 	var agl := camera.height_above_ground()
 	_label.text = "\n".join([
-		"%s   FPS %d" % [config.location_name, Engine.get_frames_per_second()],
+		"%s   FPS %d%s" % [config.location_name, Engine.get_frames_per_second(),
+				"" if config.preset.is_empty() else "   preset %s" % config.preset],
 		"Camera  %.5f, %.5f   alt %.0f m   above ground %s" % [ll[1], ll[0], camera.global_position.y,
 				"?" if is_nan(agl) else "%.0f m" % agl],
 		"Tiles  visible %d (1 m detail %d, sharp imagery %d)   loaded %d   building %d   waiting %d   failed %d   collision %d" % [
