@@ -65,6 +65,14 @@ var imagery_detail_merc := PackedFloat64Array()
 ## Sun shadows (buildings on the ground, as in Gazebo) out to this distance.
 var shadows := true
 var shadow_distance_m := 2000.0
+## Shadow cascades: 4 (sharpest near the camera), 2 or 1 (cheapest).
+var shadow_splits := 4
+
+## Named set of lighter settings applied over the file's values (see PRESETS),
+## "" for none. Command-line flags still override it.
+var preset := ""
+## 3D multisample anti-aliasing: 0 (off), 2, 4 or 8.
+var msaa := 2
 
 ## Height-map collision for the ground near the camera.
 var collision_enabled := true
@@ -75,6 +83,8 @@ var collision_layer := 1
 ## Gaussian splats placed on the terrain (GeoSplat specs: path, lat, lon,
 ## height_m, heading_deg, scale, up, anchor). See docs/godot.md.
 var splats: Array = []
+## GDGS rendering backend: "" (automatic: Compute on Forward+), "Raster" or "Compute".
+var splat_backend := ""
 
 ## Only use tiles already in the disk cache (no network).
 var offline := false
@@ -99,12 +109,31 @@ const _FIELDS := {
 		"detail_mesh_max_zoom:mesh_max_zoom", "detail_bounds:bounds"],
 	"imagery_detail": ["imagery_detail_url:url", "imagery_detail_min_zoom:min_zoom",
 		"imagery_detail_max_zoom:max_zoom", "imagery_detail_bounds:bounds"],
-	"lighting": ["shadows", "shadow_distance_m"],
+	"lighting": ["shadows", "shadow_distance_m", "shadow_splits"],
 	"collision": ["collision_enabled:enabled", "collision_radius_m:radius_m", "collision_layer:layer"],
-	"splats": ["splats:items"],
+	"splats": ["splats:items", "splat_backend:backend"],
+	"quality": ["preset", "msaa"],
 	"cache": ["cache_enabled:enabled", "cache_dir:dir"],
 	"network": ["https_proxy", "use_env_proxy"],
 	"swarm": ["swarm_enabled:enabled", "swarm_url:url", "drone_span_m", "world_path:world"],
+}
+
+
+## Lighter settings for weaker GPUs, applied over terrain_config.cfg by
+## [quality] preset or --preset=NAME. "p51": ThinkPad P51 (Quadro M1200, 4 GB
+## of video memory, 4-core i7-6820HQ). Untested guesses until a --benchmark on
+## the laptop confirms them; see docs/godot.md.
+const PRESETS := {
+	"p51": {
+		"lod_factor": 1.5, # fewer, coarser tiles on screen
+		"max_loaded_tiles": 600, # fewer meshes and imagery textures in video memory
+		"meshes_per_frame": 2, # smaller hitches while tiles arrive
+		"shadow_splits": 1, # one shadow cascade instead of four
+		"shadow_distance_m": 800.0,
+		"msaa": 0,
+		"collision_radius_m": 300.0, # half the colliders
+		"splat_backend": "Raster", # lighter than Compute, and GDGS loads each splat whole
+	},
 }
 
 
@@ -124,8 +153,24 @@ static func load_from(path: String) -> TerrainConfig:
 				key = field.get_slice(":", 1)
 			if file.has_section_key(section, key):
 				cfg._set_typed(prop, file.get_value(section, key))
+	if not cfg.preset.is_empty():
+		cfg.apply_preset(cfg.preset)
 	cfg._validate()
 	return cfg
+
+
+## Applies a named preset over the current values. False (and no change) for
+## an unknown name.
+func apply_preset(name: String) -> bool:
+	if not PRESETS.has(name):
+		push_warning("TerrainConfig: unknown preset \"%s\" (known: %s)" % [name, ", ".join(PRESETS.keys())])
+		preset = ""
+		return false
+	preset = name
+	var values: Dictionary = PRESETS[name]
+	for prop: String in values:
+		_set_typed(prop, values[prop])
+	return true
 
 
 ## Overrides from user arguments, for example: --lat=34.05 --lon=-117.18 --max-zoom=14 --offline --no-imagery
@@ -133,9 +178,22 @@ static func load_from(path: String) -> TerrainConfig:
 ## --swarm[=ws://host:port] --drone-span=6 --no-detail --detail-url=... --no-collision
 ## --splat=path@lat,lon[,height_m] (repeatable) --no-splats --no-imagery-detail --imagery-detail-url=...
 ## --world=path (folder or airspace.json) --no-world --no-shadows
+## --preset=p51 (applied first, so the other flags override it) --msaa=0|2|4|8 --shadow-splits=1|2|4
+## --splat-backend=Raster|Compute
 func apply_cmdline(args: PackedStringArray) -> void:
 	for arg in args:
-		if arg == "--no-imagery-detail":
+		if arg.begins_with("--preset="):
+			apply_preset(arg.trim_prefix("--preset="))
+	for arg in args:
+		if arg.begins_with("--preset="):
+			pass
+		elif arg.begins_with("--msaa="):
+			msaa = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--shadow-splits="):
+			shadow_splits = arg.get_slice("=", 1).to_int()
+		elif arg.begins_with("--splat-backend="):
+			splat_backend = arg.trim_prefix("--splat-backend=")
+		elif arg == "--no-imagery-detail":
 			imagery_detail_url = ""
 		elif arg.begins_with("--imagery-detail-url="):
 			imagery_detail_url = arg.trim_prefix("--imagery-detail-url=")
@@ -228,6 +286,29 @@ func _validate() -> void:
 	max_concurrent_requests = clampi(max_concurrent_requests, 1, 32)
 	meshes_per_frame = maxi(meshes_per_frame, 1)
 	lod_factor = maxf(lod_factor, 0.1)
+	max_loaded_tiles = maxi(max_loaded_tiles, 16)
+	msaa = 0 if msaa < 2 else (2 if msaa < 4 else (4 if msaa < 8 else 8))
+	shadow_splits = 1 if shadow_splits < 2 else (2 if shadow_splits < 4 else 4)
+	if splat_backend not in ["", "Raster", "Compute"]:
+		push_warning("TerrainConfig: splat backend \"%s\" is not Raster or Compute, using automatic" % splat_backend)
+		splat_backend = ""
+
+
+## Viewport.MSAA_* value for msaa.
+func msaa_mode() -> int:
+	match msaa:
+		2: return Viewport.MSAA_2X
+		4: return Viewport.MSAA_4X
+		8: return Viewport.MSAA_8X
+	return Viewport.MSAA_DISABLED
+
+
+## DirectionalLight3D shadow mode for shadow_splits.
+func shadow_mode() -> int:
+	match shadow_splits:
+		1: return DirectionalLight3D.SHADOW_ORTHOGONAL
+		2: return DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	return DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
 
 
 func elevation_encoding_id() -> int:

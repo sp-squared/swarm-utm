@@ -61,6 +61,7 @@ func _ready() -> void:
 	config = TerrainConfig.load_from("res://terrain_config.cfg")
 	config.apply_cmdline(args)
 	_setup_sun()
+	_apply_quality()
 
 	streamer.setup(config, camera)
 	camera.streamer = streamer
@@ -110,6 +111,11 @@ func _ready() -> void:
 	print("Godot Terrain Starter: %s (%.5f, %.5f), zoom %d-%d, offline=%s, imagery=%s" % [config.location_name,
 			config.center_lat, config.center_lon, config.root_zoom, config.deepest_zoom(), config.offline,
 			not config.imagery_url.is_empty()])
+	print("Quality: preset %s, lod_factor %.2f, MSAA %s, shadows %s (%d cascade%s, %.0f m), collision %.0f m, %d tiles kept" % [
+			"none" if config.preset.is_empty() else config.preset, config.lod_factor,
+			"off" if config.msaa == 0 else "%dx" % config.msaa, "on" if config.shadows else "off",
+			config.shadow_splits, "" if config.shadow_splits == 1 else "s", config.shadow_distance_m,
+			config.collision_radius_m if config.collision_enabled else 0.0, config.max_loaded_tiles])
 
 
 func _start_swarm() -> void:
@@ -160,8 +166,16 @@ func _setup_sun() -> void:
 	sun.light_energy = 1.05 # The sun is higher than before (63 deg): keep the ground as bright.
 	sun.shadow_enabled = config.shadows
 	sun.directional_shadow_max_distance = config.shadow_distance_m
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
+	sun.directional_shadow_mode = config.shadow_mode() as DirectionalLight3D.ShadowMode
 	sun.shadow_blur = 1.0
+
+
+## Anti-aliasing and the splat backend from the config (or its preset). The
+## GDGS setting must be set before the first splat picks a backend.
+func _apply_quality() -> void:
+	get_viewport().msaa_3d = config.msaa_mode() as Viewport.MSAA
+	if not config.splat_backend.is_empty():
+		ProjectSettings.set_setting("gdgs/rendering/backend", config.splat_backend)
 
 
 ## Moves the terrain to the twin's world origin and frames the world.

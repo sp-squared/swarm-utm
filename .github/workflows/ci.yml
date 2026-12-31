@@ -38,3 +38,39 @@ jobs:
       # lake build, sorry/axiom check, C library + smoke test, FFI tests, scheduler and twin audit tests.
       - run: docker compose -f docker/compose.yaml build proofs
       - run: docker compose -f docker/compose.yaml run --rm -e REQUIRE_VERIFIED_CHECKER=1 proofs
+
+  godot:
+    name: Godot viewer tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GODOT_VERSION: "4.8-stable"
+      # From the release's SHA512-SUMS.txt (Godot_v4.8-stable_linux.x86_64.zip).
+      GODOT_SHA512: "3b56f9fe8f0ea24c9af9ed820d6f7897664aef4aa0fba5fa8cfc2ed6022782bba1a7a1ca69b940e680b0e942b3e154c651db1609c9eb9c96f31f2fad8352193b"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Godot
+        run: |
+          curl -sSfL --retry 3 -o "$RUNNER_TEMP/godot.zip" \
+            "https://github.com/godotengine/godot-builds/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          echo "${GODOT_SHA512}  $RUNNER_TEMP/godot.zip" | sha512sum -c -
+          unzip -q "$RUNNER_TEMP/godot.zip" -d "$RUNNER_TEMP/godot"
+          echo "GODOT=$RUNNER_TEMP/godot/Godot_v${GODOT_VERSION}_linux.x86_64" >> "$GITHUB_ENV"
+      - run: '"$GODOT" --version'
+      # The first import builds the class cache the tests and the GDGS addon need.
+      - run: '"$GODOT" --headless --path godot --import'
+      # Offline unit tests: tile math, decoding, meshes, LOD, cache, config and presets, swarm frames, world
+      # messages, collision, splat loading. No network.
+      - run: '"$GODOT" --headless --path godot -s res://tests/run_tests.gd'
+      # Start the viewer's main scene for a few seconds, with the shipped settings and with the p51 preset, and
+      # fail on any script error (Godot itself exits 0 after one).
+      - name: Viewer starts
+        run: |
+          for preset in "" p51; do
+            args="--offline --no-world --no-imagery"
+            [ -n "$preset" ] && args="$args --preset=$preset"
+            out=$("$GODOT" --headless --path godot --quit-after 300 -- $args 2>&1) || { echo "$out"; exit 1; }
+            echo "$out"
+            if grep -E "SCRIPT ERROR|Parse Error|Failed to load script" <<<"$out"; then exit 1; fi
+            grep -q "Quality: preset ${preset:-none}," <<<"$out"
+          done

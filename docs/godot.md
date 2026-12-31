@@ -201,6 +201,33 @@ items=[{"path": "res://splats/demo_tree.ply", "lat": 34.0550, "lon": -117.1810},
 
 ![A 60k-gaussian test splat on the 1 m ground in downtown Redlands (Raster backend)](figures/godot_splat.png)
 
+## Lighter settings for a weaker laptop (ThinkPad P51)
+
+`[quality] preset` in `godot/terrain_config.cfg` applies a named set of lighter settings over the values in the file.
+`p51` is for a ThinkPad P51 (Quadro M1200 with 4 GB of video memory, 4-core i7-6820HQ):
+
+| Setting | Shipped | `p51` | Why |
+| --- | --- | --- | --- |
+| `lod_factor` | 2.0 | 1.5 | Fewer, coarser tiles on screen |
+| `max_loaded_tiles` | 1000 | 600 | Fewer meshes and imagery textures in video memory |
+| `meshes_per_frame` | 4 | 2 | Smaller hitches while tiles arrive |
+| `[lighting] shadow_splits`, `shadow_distance_m` | 4, 2000 m | 1, 800 m | One shadow cascade instead of four |
+| `[quality] msaa` | 2 | 0 | No multisampling |
+| `[collision] radius_m` | 600 m | 300 m | About a quarter of the colliders |
+| `[splats] backend` | automatic (Compute) | Raster | Lighter; GDGS loads each splat whole, with no level of detail |
+
+```bash
+godot --path godot -- --preset=p51                                # try it for one run
+godot --path godot -- --preset=p51 --benchmark --duration=60      # frame rate on the laptop (not --headless)
+```
+
+Set `preset="p51"` in the file to keep it. Command-line flags still override it (`--preset=p51 --msaa=2`), and
+`--msaa=`, `--shadow-splits=`, `--splat-backend=` and `--no-shadows` work without a preset too. The HUD's first line
+names the preset, and the console prints the settings in use at startup. The values are a starting point, not
+measured on the P51 yet: the benchmark's `avg_fps` and `max_frame_ms_after_1s` on the laptop say whether to go
+lower. If Forward+ still stutters, try the Mobile renderer: `godot --path godot --rendering-method mobile -- --preset=p51`.
+Don't run the viewer while the GPU trains a model (the Bashkir Whisper fine-tune): both use the same 4 GB.
+
 ## Frames and heights
 
 The protocol (`swarm_sim/cesium/protocol.py`) sends the sim's local frame: x east, y north, z up, metres, z above the
@@ -215,14 +242,20 @@ is for display.
 
 ```bash
 godot --headless --path godot --import
-godot --headless --path godot -s res://tests/run_tests.gd               # 126 offline tests, incl. the frame mapping,
-                                                                        # 1 m detail with fallback, collision and splats
+godot --headless --path godot -s res://tests/run_tests.gd               # 167 offline tests, incl. the frame mapping,
+                                                                        # 1 m detail with fallback, collision, splats
+                                                                        # and the quality presets
 godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --no-imagery
 ```
 
 `--swarm-test` connects (in replay it also sets the speed to 4x and seeks to mid-run), then prints a JSON report (messages, drones, intent boxes, events, sample positions, terrain origin) and ends with `RESULT PASS` or
 `FAIL`. Checked on a Tier A mini_town run, replay (31 drones, seek and speed honoured) and live (`run_twin.py
---cesium --pace 10`). Godot is not in CI.
+--cesium --pace 10`).
+
+CI runs the Godot side too (`godot` job in `.github/workflows/ci.yml`): it installs the official Godot 4.8 build
+(checked against its SHA-512), imports the project, runs the offline tests, then starts the main scene headless for a
+few seconds with the shipped settings and with `--preset=p51`, failing on any script error. The `--swarm-test` and
+`--benchmark` checks need a feed or the network and still run by hand.
 
 ## Limits
 
@@ -234,3 +267,22 @@ godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --n
   (their outline is drawn).
 * Swapping the open terrain for Cesium 3D Tiles (Battle Road's "3D Tiles for Godot" plugin) is described in
   `godot/README.md`; it needs a Cesium ion account, like the page.
+
+## Parked: Google Photorealistic 3D Tiles
+
+Branch `godot-google-3d-tiles` (last commit `63e4430`, Dec 28 2026) streams the Google Photorealistic 3D Tiles that
+the CesiumJS page uses (Cesium ion asset 2275207) through the Cesium for Godot plugin (brynnb/cesium-godot, a
+GDExtension; its authors tested Godot 4.6.3 to 4.7.2). It is set aside, not merged, and nothing on `main` depends on it.
+
+* **Where it stopped**: on the ThinkPad P51 the viewer closed without a crash report as soon as the camera moved,
+  with Godot 4.8 and 4.7.2. Windows logged growing memory (RADAR_PRE_LEAK_64), not a fault. With the plugin's memory
+  capped (256 MB cache, 4 loads at once, no preloading) it closed right after start, before the first tile was drawn.
+  The next check was the Windows Event Viewer's Application Error (Event ID 1000) entry, which names the failing
+  module (the plugin's DLL or the GPU driver); it was never collected. A GOG Galaxy overlay and an old Nsight Vulkan
+  layer were installed and are worth ruling out too.
+* **Why parked**: the 1 m 3DEP ground and 0.5 m NAIP imagery already match Gazebo's look with no key, no quota and
+  no third-party binary, and the P51's 4 GB of video memory is the tightest limit for every later Digital Twin 2.0
+  step.
+* **To pick it up**: rebase the branch on `main` (it also changes `terrain_config.gd`, `terrain_config.cfg` and the
+  tests), try it on a GPU with more memory or a newer plugin release, and start from the Event ID 1000 entry. Keep
+  the ion token out of git (`godot/cesium_ion_token.txt` is ignored on that branch).
