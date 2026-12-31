@@ -69,6 +69,50 @@ Each Godot window, like each browser tab, has its own replay clock on the server
 | E, V, C, H | GIS building exposure, LoS events, flown corridor, hub buffers on / off |
 | J | LoS events up to the replay time only |
 | Y | Next GIS set (with several `--gis` files) |
+| Click or drag on the timeline | Seek (replay) |
+| X / Z | Jump to the next / previous event; with Shift, warnings only (replay) |
+| M / Shift+M | Jump to the next / previous loss of separation (replay, sim-plant runs) |
+
+### Timeline
+
+In replay a bar along the bottom shows the run's span and the replay time. Each of the twin's events is a tick (red
+for a warning: a non-conforming alert, a contingent replan or arrival, a rejected or uncertified request), and each
+loss of separation is a band in the lower half (amber terminal, magenta en-route, as the GIS layers draw them). Hover
+for the time and the nearest event; click or drag to seek. A jump lands 3 s before the event, so you see it happen,
+and the line above the bar says what it jumped to.
+
+The events come from a message the replay server sends once after `buildings` (`events` in
+`swarm_sim/cesium/protocol.py`): every event of the run, and the run's losses of separation from the plant's truth.
+Only sim-plant runs (Tier A) write those (`events.json`); PX4 runs have none, so M says so. The GIS layers' LoS events
+are not used for jumps, since they usually come from a different study run. Live feeds have no timeline.
+
+### Recording a video
+
+Godot's Movie Maker mode records a replay to a video file, frame by frame on the replay clock like the page's Record
+button, so a slow GPU gives a smooth video, only slower to make. With a replay feed running
+(`python scripts/cesium_view.py runs_twin/<run>`):
+
+```powershell
+godot --path godot --write-movie C:/videos/run.avi -- --preset=p51 --record-from=600 --record-to=900 --record-speed=4
+```
+
+* `--write-movie <file>` (before the `--`) turns Movie Maker on: `.avi` is MJPEG (with a silent sound track), `.png`
+  writes numbered frames. `--fixed-fps 30` sets the video's frame rate (60 by default). The video is the viewport's
+  size, 1600 x 900 (`project.godot`). In the editor, the Movie Maker button (the film reel at the top right) does the
+  same: set the file in Project Settings > Editor > Movie Writer > Movie File, and the options, after a `--`, in
+  Project Settings > Editor > Run > Main Run Args.
+* `--record-from=S`, `--record-to=S`: sim seconds to record (default: the whole replay). `--record-speed=X`: sim
+  seconds per video second (default 1). `--record-hud` keeps the stats text; the timeline and the credits always show.
+* The viewer pauses the replay, then for each video frame seeks to its time and waits for that frame from the
+  server, so nothing is skipped. It quits at the end, which closes the file; the console ends with
+  `[record] RESULT PASS`.
+* It first waits for the terrain to load (at most 90 s). Those frames show a loading card, and the console prints the
+  `ffmpeg` command that cuts them off and makes an MP4.
+* Camera options work as usual: `--swarm-follow=ID` chases a drone, `--camera=` and `--look=` frame a fixed shot.
+
+Checked here on a Tier A mini_town run under a software renderer: 25 s of sim time at x2 and 30 fps gave 375 frames
+plus the loading card, with no frame late. It has not been timed on the P51 yet. Don't record while the GPU trains a
+model.
 
 ## What it draws
 
@@ -93,7 +137,7 @@ Each Godot window, like each browser tab, has its own replay clock on the server
   footprint (outline, filled where it has no holes) and the hub buffers. The legend is in the HUD. The same caution as
   the page: the GIS runs are Tier A studies, not the flights you are replaying, unless you made them from that run.
 * **HUD**: connection, sim time, play state and speed, drone count, non-conforming count, predictions, buildings, the
-  GIS legend, the server's events.
+  GIS legend, the server's events, and in replay the timeline.
 
 ![GIS layers: Gi* hot spots, building exposure, LoS events and hub buffers](figures/godot_gis.png)
 
@@ -242,13 +286,15 @@ is for display.
 
 ```bash
 godot --headless --path godot --import
-godot --headless --path godot -s res://tests/run_tests.gd               # 167 offline tests, incl. the frame mapping,
-                                                                        # 1 m detail with fallback, collision, splats
-                                                                        # and the quality presets
+godot --headless --path godot -s res://tests/run_tests.gd               # 196 offline tests, incl. the frame mapping,
+                                                                        # 1 m detail with fallback, collision, splats,
+                                                                        # the quality presets, timeline jumps and the
+                                                                        # recorder's clock
 godot --headless --path godot -- --swarm=ws://127.0.0.1:8765 --swarm-test=20 --no-imagery
 ```
 
-`--swarm-test` connects (in replay it also sets the speed to 4x and seeks to mid-run), then prints a JSON report (messages, drones, intent boxes, events, sample positions, terrain origin) and ends with `RESULT PASS` or
+`--swarm-test` connects (in replay it also sets the speed to 4x, seeks to mid-run and jumps to the next event on the
+timeline), then prints a JSON report (messages, drones, intent boxes, events, sample positions, terrain origin) and ends with `RESULT PASS` or
 `FAIL`. Checked on a Tier A mini_town run, replay (31 drones, seek and speed honoured) and live (`run_twin.py
 --cesium --pace 10`).
 
@@ -263,8 +309,8 @@ few seconds with the shipped settings and with `--preset=p51`, failing on any sc
   heights are defaults (the lighter grey ones).
 * Elevation to z15 (about 16 m between vertices) outside the 1 m area you build with `scripts/build_dem_tiles.py`.
 * Imagery uses the USGS service; keep the credit line (`godot/ATTRIBUTION.md`).
-* Video recording is only in the CesiumJS page so far. The corridor fill is skipped for polygons with holes
-  (their outline is drawn).
+* Movie Maker needs a real renderer, so recording can't run `--headless` (CI checks the recorder's clock in the
+  offline tests only). The corridor fill is skipped for polygons with holes (their outline is drawn).
 * Swapping the open terrain for Cesium 3D Tiles (Battle Road's "3D Tiles for Godot" plugin) is described in
   `godot/README.md`; it needs a Cesium ion account, like the page.
 

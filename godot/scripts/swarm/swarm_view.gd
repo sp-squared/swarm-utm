@@ -11,6 +11,7 @@ extends Node3D
 ## Keys: P play/pause, R restart, comma/period seek -/+30 s, [ / ] speed,
 ## F follow the next drone (Esc stops), B intent boxes, T trails, L labels,
 ## N predictions (the twin's +10 / 30 / 60 s positions, when the run has them).
+## The timeline (swarm_timeline.gd) adds click to seek and X / Z / M jumps.
 
 const COLOR_OK := Color(0.2, 0.85, 0.35)
 const COLOR_BAD := Color(0.95, 0.2, 0.2)
@@ -231,8 +232,13 @@ func _on_frame(msg: Dictionary) -> void:
 			(_drones[id] as Drone).node.visible = true
 	_read_predictions(msg)
 	for e: Dictionary in msg.get("ev", []):
-		_push_event("t=%.0f s  %s%s" % [float(e.get("t", 0.0)), "! " if bool(e.get("warn", false)) else "",
-				str(e.get("text", e.get("kind", "")))])
+		add_event(e)
+
+
+## Adds a run event ({t, kind, text, warn}) to the on-screen log.
+func add_event(e: Dictionary) -> void:
+	_push_event("t=%.0f s  %s%s" % [float(e.get("t", 0.0)), "! " if bool(e.get("warn", false)) else "",
+			str(e.get("text", e.get("kind", "")))])
 
 
 ## frame.pred = {"10": {"<vid>": [x, y, z]}, "30": {...}, "60": {...}} (sim frame).

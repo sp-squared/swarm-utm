@@ -7,6 +7,8 @@ buildings  once, right after hello: the sim's OSM footprints with base and top h
        them; the page ignores the message and uses Cesium OSM Buildings)
 frame  every tick: t and per vehicle {id, p, v, yaw, ok, lean?}; optionally predictions; events since the last frame
 boxes  about once a second: the intent boxes in force (lo corner, size, certified, phase)
+events  replay only, once after buildings: every event of the run and its loss-of-separation list (sim plants), so a
+       viewer can draw them on a timeline and jump to them (the Godot viewer does; the page ignores the message)
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from ..viz.scene import Frame, IntentView
 
 MAX_BOXES = 400
 MAX_BUILDINGS = 20000
+MAX_EVENTS = 5000
 MIN_YAW_SPEED_MS = 0.5
 
 
@@ -79,6 +82,19 @@ def boxes_msg(t: float, intents: list[IntentView], certified_only: bool = False)
     return {"type": "boxes", "t": round(t, 2),
             "b": [{"vid": b.vid, "lo": _r(b.lo), "size": _r(b.size), "cert": bool(b.certified), "phase": b.phase}
                   for b in sel]}
+
+
+def events_msg(events: list, los: list | None = None) -> dict:
+    """Every event of a replayed run (t, kind, text, warn), and its loss-of-separation events from the plant's
+    truth (`events.json` of a sim-plant run: pair, start, end, closest distance, terminal or en-route), both sorted
+    by time and capped at MAX_EVENTS."""
+    ev = sorted(events, key=lambda e: e.t)[:MAX_EVENTS]
+    ls = sorted(los or [], key=lambda e: float(e["t_start"]))[:MAX_EVENTS]
+    return {"type": "events",
+            "ev": [{"t": round(e.t, 2), "kind": e.kind, "text": e.text, "warn": bool(e.warn)} for e in ev],
+            "los": [{"t0": round(float(e["t_start"]), 2), "t1": round(float(e.get("t_end", e["t_start"])), 2),
+                     "a": int(e["a"]), "b": int(e["b"]), "d": round(float(e.get("min_dist_m", 0.0)), 1),
+                     "terminal": bool(e.get("terminal", False))} for e in ls]}
 
 
 def layers_msg(layers: dict) -> dict:

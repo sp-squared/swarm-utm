@@ -140,6 +140,7 @@ class Scene:
         self.att = _Tracks(2.0, 1.0)
         self.preds: list[tuple[float, dict]] = []
         self.events: list[Event] = []
+        self.los: list[dict] = []           # loss-of-separation events from the plant's truth (sim plants only)
         self.versions: dict[tuple, dict] = {}
         for v in versions or []:
             self._upsert(v)
@@ -185,6 +186,9 @@ class Scene:
         for topic, t, msg in read_log(logf, ["/twin/state", "/plant/truth", "/twin/telemetry", "/twin/prediction", *EVENT_TOPICS]):
             sc.feed(topic, t, msg)
         sc.events.sort(key=lambda e: e.t)
+        ev_file = run / "events.json"                  # sim plants: LoS from the plant's truth (run_twin.py)
+        if ev_file.exists():
+            sc.los = sorted(json.loads(ev_file.read_text()).get("los", []), key=lambda e: e["t_start"])
         return sc
 
     # ------------------------------------------------------------------ output

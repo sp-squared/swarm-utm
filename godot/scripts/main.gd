@@ -9,6 +9,8 @@ extends Node3D
 ##   --swarm-gis=hot,exposure,los,corridor,rings switches GIS layers on at start
 ##   godot --path . -- --splat=res://splats/demo_tree.ply@34.0550,-117.1810   (Gaussian splat on the ground)
 ##   godot --path . -- --world=../data/worlds/redlands_downtown   (a world's buildings without a feed)
+##   godot --path . --write-movie run.avi -- --swarm [--record-from=S] [--record-to=S] [--record-speed=X] [--record-hud]
+##     (records a replay to a video with Movie Maker, then quits; swarm_recorder.gd)
 
 @onready var streamer: TerrainStreamer = $TerrainStreamer
 @onready var camera: FlyCamera = $FlyCamera
@@ -33,6 +35,8 @@ var _bench_path: Array[Vector3] = []
 var swarm_link: SwarmLink
 var swarm_view: SwarmView
 var swarm_layers: SwarmLayers
+var swarm_timeline: SwarmTimeline
+var swarm_recorder: SwarmRecorder
 var _place_camera_on_ground := false
 var _camera_from_args := false
 var _swarm_extent := 500.0
@@ -46,6 +50,11 @@ var _swarm_follow := -1
 var _swarm_gis := ""
 ## World shown by the last hello, so a feed for the same world keeps the camera.
 var _hello_world := ""
+# Recording a replay with Movie Maker (--write-movie): --record-* options.
+var _record_from := NAN
+var _record_to := NAN
+var _record_speed := 1.0
+var _record_hud := false
 
 # Gaussian splats on the terrain (terrain_config.cfg [splats], --splat=).
 var splats: Array[GeoSplat] = []
@@ -87,6 +96,14 @@ func _ready() -> void:
 			_swarm_seek = arg.get_slice("=", 1).to_float()
 		elif arg.begins_with("--swarm-gis="):
 			_swarm_gis = arg.get_slice("=", 1)
+		elif arg.begins_with("--record-from="):
+			_record_from = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--record-to="):
+			_record_to = arg.get_slice("=", 1).to_float()
+		elif arg.begins_with("--record-speed="):
+			_record_speed = clampf(arg.get_slice("=", 1).to_float(), 0.05, 64.0)
+		elif arg == "--record-hud":
+			_record_hud = true
 		elif arg.begins_with("--swarm-test="):
 			_swarm_test_s = maxf(arg.get_slice("=", 1).to_float(), 5.0)
 		elif arg.begins_with("--camera="):
@@ -153,6 +170,19 @@ func _start_swarm() -> void:
 			print("World: %s, %d buildings, shown until a feed connects" % [wf, swarm_layers.building_count()])
 		else:
 			print("World: no %s yet (make it with fetch_osm.py and scripts/osm_to_world.py, docs/godot.md)" % wf)
+	swarm_timeline = SwarmTimeline.new()
+	swarm_timeline.name = "SwarmTimeline"
+	swarm_timeline.setup(swarm_link, swarm_view)
+	hud.add_child(swarm_timeline)
+	if config.swarm_enabled and not SwarmRecorder.movie_path().is_empty():
+		swarm_recorder = SwarmRecorder.new()
+		swarm_recorder.name = "SwarmRecorder"
+		swarm_recorder.from_t = _record_from
+		swarm_recorder.to_t = _record_to
+		swarm_recorder.speed = _record_speed
+		swarm_recorder.keep_hud = _record_hud
+		add_child(swarm_recorder)
+		swarm_recorder.setup(swarm_link, swarm_view, streamer, swarm_timeline, hud)
 	if config.swarm_enabled:
 		swarm_link.start(config.swarm_url)
 		print("Swarm: connecting to %s" % config.swarm_url)
@@ -223,6 +253,18 @@ func _process_swarm_test(delta: float) -> void:
 			var mid := (float(span[0]) + float(span[1])) * 0.5
 			_swarm_test_log["seek_to"] = mid
 			swarm_link.send_command("seek", {"t": mid})
+	# Then the timeline: jump to the next event after mid-run, if the run has one.
+	if _swarm_test_step == 1 and _swarm_test_t > 6.0 and replay:
+		_swarm_test_step = 2
+		_swarm_test_log["event_list"] = swarm_link.has_event_list
+		_swarm_test_log["run_events"] = swarm_link.run_events.size()
+		_swarm_test_log["run_los"] = swarm_link.run_los.size()
+		var span := SwarmTimeline.span_of(swarm_link.hello)
+		var j := SwarmTimeline.jump_target(SwarmTimeline.times_of(swarm_link.run_events), swarm_view.sim_t, true,
+				span[0], span[1])
+		if not is_nan(j[0]):
+			_swarm_test_log["jump_to"] = j[0]
+			swarm_timeline.jump(swarm_link.run_events, "t", true, false)
 	if _swarm_test_t < _swarm_test_s:
 		return
 	var sample := {}
@@ -259,6 +301,8 @@ func _process_swarm_test(delta: float) -> void:
 			and absf(streamer.frame.center_lat - swarm_view.origin_lat) < 1e-9
 	if replay:
 		ok = ok and is_equal_approx(swarm_view.speed, 4.0) and swarm_view.sim_t >= float(_swarm_test_log.get("seek_to", 0.0)) - 1.0
+		ok = ok and bool(_swarm_test_log.get("event_list", false)) \
+				and swarm_view.sim_t >= float(_swarm_test_log.get("jump_to", 0.0)) - 1.0
 	print("[swarm-test] RESULT " + ("PASS" if ok else "FAIL"))
 	_swarm_test_s = 0.0
 	get_tree().quit(0 if ok else 1)
